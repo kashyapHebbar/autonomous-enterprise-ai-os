@@ -12,8 +12,15 @@ function humanError(detail: unknown): string {
   }
   return detail ? String(detail) : 'Request failed';
 }
+let identity:string|null=null;
+export function setIdentity(id:string|null){identity=id}
+
 export async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const response = await fetch(path, { credentials: 'same-origin', ...init });
+  const headers=new Headers(init.headers);
+  headers.set('X-AEAI-Client','workspace');
+  if(identity&&/^[a-zA-Z0-9_.@-]+$/.test(identity))headers.set('X-AEAI-User',identity);
+  const response = await fetch(path, { credentials: 'same-origin', ...init,headers });
+  if(response.status===401&&identity&&!['/auth/login','/auth/register'].includes(path))window.dispatchEvent(new Event('aeai:expired'));
   if (!response.ok) {
     const payload: unknown = await response.json().catch(() => undefined);
     const detail = payload && typeof payload === 'object' && 'detail' in payload ? (payload as {detail: unknown}).detail : payload;
@@ -26,7 +33,12 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
 const json = (body: unknown): RequestInit => ({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 const enc = encodeURIComponent;
 export const api = {
-  health: () => request<Record<string, unknown>>('/health'),
+  authMode:()=>request<{mode:string}>('/auth/mode'),
+  signIn:(register:boolean,body:unknown)=>request(register?'/auth/register':'/auth/login',json(body)),
+  signOut:()=>request('/auth/logout',{method:'POST'}),
+  invite:()=>request<{invitation:string}>('/auth/invitations',{method:'POST'}),
+  cloudProviders:()=>request<Array<{scheme:string;name:string;roots:string[];installed:boolean}>>('/data-sources/cloud/providers'),
+  health: () => request<{status:string; environment:string; components:Array<{name:string;status:string;backend?:string;mode?:string;count?:number}>}>('/health'),
   operations: () => request<OperationsStatus>('/operations/status'),
   performanceSummary: () => request<PerformanceSummary>('/performance/summary'),
   scalableSummary: (runId:string) => request<ScalableSummary>(`/scaling/runs/${enc(runId)}/financial-overview`),

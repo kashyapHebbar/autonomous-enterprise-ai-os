@@ -117,7 +117,7 @@ export interface OperationsJob {
 }
 export interface OperationsStatus {
   workflow_worker: {online:boolean;active:boolean;last_seen:string|null;mode:'inline'|'managed'};
-  queue: {queued:number;running:number;failed:number;dead_letter:number;completed:number};
+  queue: {waiting_for_approval?:number;dismissed?:number;queued:number;running:number;failed:number;dead_letter:number;completed:number};
   guidance:string; jobs:OperationsJob[]; execution_mode:string;
   repository:string; actions:{retry_dead_letter:boolean;arbitrary_shell:boolean};
 }

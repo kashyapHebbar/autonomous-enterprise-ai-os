@@ -7,6 +7,8 @@ from fastapi import APIRouter, Body, HTTPException, status
 from pydantic import BaseModel, Field, field_validator
 
 from aeai_os.api.auth import RunReader, RunWriter
+from aeai_os.api.input_access import check_input, private_member
+from aeai_os.data.cloud import providers
 from aeai_os.data.sources import (
     DataSourceAlreadyExistsError,
     DataSourceNotFoundError,
@@ -85,11 +87,21 @@ class DataSourceResponse(BaseModel):
 def build_data_sources_router(registry: DataSourceRegistry) -> APIRouter:
     router = APIRouter(prefix="/data-sources", tags=["data-sources"])
 
+    @router.get("/cloud/providers")
+    def cloud_providers(actor: RunReader):
+        return providers(actor.organization_id, actor.workspace_id)
+
     @router.post("", response_model=DataSourceResponse, status_code=status.HTTP_201_CREATED)
     def register_data_source(
         request: Annotated[CreateDataSourceRequest, Body(...)],
         actor: RunWriter,
     ) -> DataSourceResponse:
+        check_input(actor, request.dataset_uri, request.source_type)
+        if private_member(actor):
+            request.metadata = {}
+            request.credential_profile_id = None
+            request.connector_id = None
+            request.owner = actor.id
         try:
             source = registry.register(
                 data_source_id=request.id,

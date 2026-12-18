@@ -19,6 +19,10 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def local_environment(base: dict[str, str] | None = None) -> dict[str, str]:
     env = dict(base if base is not None else os.environ)
+    if not env.get("AEAI_AUTH_MODE", "").strip() and env.get(
+        "AEAI_AUTH_ENABLED", ""
+    ).lower() not in {"1", "true", "yes", "on"}:
+        env["AEAI_AUTH_MODE"] = "session"
     env.update(
         {
             "AEAI_RUN_REPOSITORY_BACKEND": "sqlalchemy",
@@ -84,6 +88,20 @@ def main() -> int:
             str(args.port),
         ]
         processes["api"] = subprocess.Popen(api_cmd, env=env, cwd=ROOT)
+        # Let the API finish creating tables on first launch. Concurrent
+        # create_all calls from several workers race on a new SQLite file.
+        import socket
+
+        for _ in range(300):
+            if stop or processes["api"].poll() is not None:
+                return 1
+            try:
+                with socket.create_connection(("127.0.0.1", args.port), timeout=0.2):
+                    break
+            except OSError:
+                time.sleep(0.1)
+        else:
+            raise RuntimeError("Local API did not start in time.")
         for name, command in workers.items():
             child_env = dict(env)
             if name in {"monitoring", "risk"}:

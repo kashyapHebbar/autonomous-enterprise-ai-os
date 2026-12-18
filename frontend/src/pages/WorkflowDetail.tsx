@@ -1,3 +1,4 @@
+import InvestigationHeader from '../components/InvestigationHeader';
 import { useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -14,7 +15,7 @@ import { AskRunPanel } from '../components/AskRunPanel';
 import VerificationPanel from '../components/VerificationPanel';
 import ResultsSummary from '../components/ResultsSummary';
 import { downloadInvestigationPackage } from '../lib/investigationExport';
-import { Empty, ErrorBox, Loading, PageHeader, Panel, Status, nice, timeAgo } from '../components/Ui';
+import { Empty, ErrorBox, Loading, Panel, Status, nice, timeAgo } from '../components/Ui';
 import type { Artifact, GraphNode } from '../types';
 import '../components/artifact-explorer.css';
 
@@ -44,12 +45,16 @@ export default function WorkflowDetail() {
   useEffect(()=>{if(run.data&&!initializedTab.current){setTab(run.data.status==='completed'?'outputs':'execution');initializedTab.current=true;}},[run.data]);
   const data=run.data,nodes=graph.data||[],artifacts=data?.artifacts||[],evaluations=data?.evaluations||[];const completed=nodes.filter(n=>n.status==='completed').length;
   async function decide(nodeId:string,approved:boolean){setSaving(true);setActionError(null);try{await api.approve(id,nodeId,approved,approvalComment);await Promise.all([run.refetch(),graph.refetch(),events.refetch()]);setApprovalComment('')}catch(e){setActionError(e instanceof Error?e.message:String(e))}finally{setSaving(false)}}
-  const viewOutputs=(nodeId:string)=>{setFocusNode(nodeId);setTab('outputs');};
-  return <div className="page ae-detail-page"><Link to="/workflows" className="back-link"><ArrowLeft size={16}/> Back to workflows</Link>{run.isLoading?<Loading label="Loading workflow…"/>:run.isError?<ErrorBox error={run.error}/>:data&&<>
-    <PageHeader eyebrow={`RUN / ${id.slice(0,21)}…`} title={data.task} description={`Created ${new Date(data.created_at).toLocaleString()} · ${id}`} action={<Status status={data.status}/>}/>
+  const viewOutputs=(nodeId:string|null)=>{
+    setFocusNode(nodeId);
+    setTab('outputs');
+    requestAnimationFrame(()=>document.getElementById('ae-run-output-anchor')?.scrollIntoView({block:'start'}));
+  };
+  return <div className="page ae-detail-page"><Link to="/workflows" className="back-link"><ArrowLeft size={16}/> Back to investigations</Link>{run.isLoading?<Loading label="Loading workflow…"/>:run.isError?<ErrorBox error={run.error}/>:data&&<>
+    <InvestigationHeader run={data}/>
     {(executionError.data||qc.getQueryData<string>(['execute-error',id]))&&<ErrorBox error={executionError.data||qc.getQueryData<string>(['execute-error',id])}/>} {data.error_summary&&<ErrorBox error={data.error_summary}/>}
-    <div className="run-detail-stats"><div><span>EXECUTION STATUS</span><strong><Status status={data.status}/></strong></div><div><span>AGENTS COMPLETED</span><strong>{completed} / {nodes.length||'—'}</strong></div><div><span>GENERATED ARTIFACTS</span><strong>{artifacts.filter(a=>a.type!=='dataset').length}</strong></div><div><span>LAST ACTIVITY</span><strong>{timeAgo(data.updated_at)}</strong></div></div>
-    {data.status==='completed'&&<ResultsSummary runId={id} artifacts={artifacts} evaluations={evaluations} onOutputs={()=>setTab('outputs')}/>}
+    <div className="run-detail-stats"><div><span>AGENTS COMPLETED</span><strong>{completed} / {nodes.length||'—'}</strong></div><div><span>GENERATED ARTIFACTS</span><strong>{artifacts.filter(a=>a.type!=='dataset').length}</strong></div><div><span>CHECKS PASSED</span><strong>{evaluations.length?evaluations.filter(e=>e.passed).length+' / '+evaluations.length:'—'}</strong></div><div><span>LAST ACTIVITY</span><strong>{timeAgo(data.updated_at)}</strong></div></div>
+    {data.status==='completed'&&<ResultsSummary runId={id} artifacts={artifacts} evaluations={evaluations} onOutputs={()=>viewOutputs(null)}/>}
     {data.status==='completed'&&<div className="ux-export-row"><span>Save an offline collection of generated results, including the evidence manifest. Original CSV files are excluded.</span><button type="button" className="btn btn-secondary" disabled={exporting} onClick={()=>{setExporting(true);setExportNotice('');void downloadInvestigationPackage(data).then(n=>setExportNotice(`Downloaded ${n} generated files.`)).catch(e=>setExportNotice(e instanceof Error?e.message:String(e))).finally(()=>setExporting(false));}}><Download size={16}/>{exporting?'Preparing ZIP…':'Download results package'}</button>{exportNotice&&<span role="status" className="ux-export-status">{exportNotice}</span>}</div>}
     <AiUsagePanel events={events.data??[]}/>
     {data.status==='completed'&&<VerificationPanel runId={id}/>}

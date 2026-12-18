@@ -34,6 +34,7 @@ from aeai_os.agents.run_questions import (
     answer_question,
 )
 from aeai_os.api.auth import RunApprover, RunReader, RunWriter
+from aeai_os.api.input_access import check_input, private_member
 from aeai_os.api.run_schemas import (
     AgentEventResponse,
     ApprovalDecisionRequest,
@@ -67,6 +68,7 @@ from aeai_os.api.run_schemas import (
 )
 from aeai_os.artifacts import ArtifactLineageService
 from aeai_os.connectors import ConnectorRegistry
+from aeai_os.data.cloud import PROVIDERS, CloudError, read_csv, save_snapshot
 from aeai_os.data.sources import (
     DataSourceNotFoundError,
     DataSourceRegistry,
@@ -98,6 +100,7 @@ from aeai_os.runs.repository import (
 )
 from aeai_os.schemas.enums import AgentEventType, ArtifactType, RunStatus
 from aeai_os.security.auth import AuthenticatedUser
+from aeai_os.security.sessions import COOKIE
 from aeai_os.settings import get_settings
 from aeai_os.storage import ArtifactStorageError, ArtifactStore
 from aeai_os.workflows import (
@@ -186,6 +189,17 @@ def build_runs_router(
                     },
                 ) from exc
 
+        if request.dataset_uri:
+            check_input(actor, request.dataset_uri)
+        if data_source:
+            check_input(actor, data_source.dataset_uri, data_source.source_type)
+        if private_member(actor):
+            request.metadata = {
+                k: v
+                for k, v in request.metadata.items()
+                if k in {"source", "dataset_origin"}
+                and v in ("guided-workflow-setup", "react-command-center", "demo")
+            }
         run_metadata = dict(request.metadata)
         run_metadata.update(_tenant_metadata(actor))
         if data_source is not None:
@@ -199,8 +213,36 @@ def build_runs_router(
                 }
             )
 
+        uri = data_source.dataset_uri if data_source else request.dataset_uri
+        snapshot = None
+        if uri and uri.partition(":")[0].lower() in PROVIDERS:
+            try:
+                snapshot = read_csv(uri, actor.organization_id, actor.workspace_id)
+            except CloudError as exc:
+                raise HTTPException(422, str(exc)) from None
+            run_metadata.update(data_source_type="cloud", cloud_uri=uri)
+            if not data_source:
+                run_metadata["data_source_name"] = uri.rsplit("/", 1)[-1]
+
         run = repository.create_run(task=request.task, metadata=run_metadata)
-        if request.dataset_uri:
+        if snapshot is not None:
+            filename = uri.rsplit("/", 1)[-1]
+            stored = save_snapshot(artifact_store, run.id, uri, snapshot)
+            repository.add_artifact(
+                run_id=run.id,
+                artifact_type=ArtifactType.DATASET,
+                uri=stored.uri,
+                metadata={
+                    **stored.metadata,
+                    **run_metadata,
+                    "source": "cloud_snapshot",
+                    "format": "csv",
+                    "filename": filename,
+                    "size_bytes": len(snapshot),
+                },
+            )
+            run = repository.get_run(run.id)
+        elif request.dataset_uri:
             repository.add_artifact(
                 run_id=run.id,
                 artifact_type=ArtifactType.DATASET,
@@ -212,7 +254,7 @@ def build_runs_router(
                 },
             )
             run = repository.get_run(run.id)
-        if data_source is not None:
+        elif data_source is not None:
             repository.add_artifact(
                 run_id=run.id,
                 artifact_type=ArtifactType.DATASET,
@@ -250,6 +292,8 @@ def build_runs_router(
         actor: RunWriter,
     ) -> RunDetailResponse:
         try:
+            if private_member(actor):
+                raise HTTPException(403, "Only the local owner can import archives.")
             archive = deepcopy(request.archive)
             archive.setdefault("run", {}).setdefault("metadata", {}).update(_tenant_metadata(actor))
             archive_run_id = str(archive.get("run", {}).get("id") or "").strip()
@@ -683,6 +727,10 @@ def build_runs_router(
         async def snapshots():
             last_payload = None
             for tick in range(3600):  # Bound each connection to roughly an hour.
+                if hasattr(request.app.state, "accounts") and not request.app.state.accounts.lookup(
+                    request.cookies.get(COOKIE, "")
+                ):
+                    break
                 if await request.is_disconnected():
                     break
                 try:
@@ -1131,6 +1179,9 @@ def build_runs_router(
         actor: RunWriter,
     ) -> ArtifactResponse:
         _get_run_or_404(repository, run_id, actor)
+        check_input(actor, request.uri, "local_file")
+        if private_member(actor):
+            request.metadata = {}
         artifact = repository.add_artifact(
             run_id=run_id,
             artifact_type=ArtifactType.DATASET,

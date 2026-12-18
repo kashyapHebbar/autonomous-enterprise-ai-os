@@ -1,8 +1,188 @@
-import { ArrowUpRight, Database, GitBranch } from 'lucide-react';
+import { filename, sourceName, headline, RunId } from './InvestigationHeader';
+import { useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
-import { timeAgo, Status } from './Ui';
-import type { Run } from '../types';
+import {
+  ArrowRight,
+  ChartColumn,
+  Check,
+  ChevronDown,
+  Clock3,
+  Database,
+  FileChartColumn,
+  FileSpreadsheet,
+  FolderSearch,
+  GitBranch,
+  Layers,
+  ListChecks,
+  ScanSearch,
+  ShieldCheck,
+  Sparkles,
+} from 'lucide-react';
+import type { Run, GraphNode } from '../types';
+import { api } from '../api';
+import { ErrorBox, Loading, Status, timeAgo, nice } from './Ui';
 
-export default function RunTable({runs}: {runs: Run[]}) {
-  return <div className="table-wrap"><table className="data-table"><thead><tr><th>WORKFLOW</th><th>STATUS</th><th>DATA</th><th>UPDATED</th><th aria-label="Open"/></tr></thead><tbody>{runs.map(r=><tr key={r.id}><td><Link to={`/workflows/${encodeURIComponent(r.id)}`} className="row-title"><span className="row-symbol"><GitBranch size={16}/></span><span><strong>{r.task}</strong><small>{r.id.slice(0,17)}…</small></span></Link></td><td><Status status={r.status}/></td><td><span className="table-muted"><Database size={14}/>{r.dataset_artifact_id?'Attached':'None'}</span></td><td><span className="table-muted">{timeAgo(r.updated_at)}</span></td><td><Link className="table-go" to={`/workflows/${encodeURIComponent(r.id)}`} title="Open workflow"><ArrowUpRight size={16}/></Link></td></tr>)}</tbody></table></div>;
+const steps: Record<string, [string, typeof Database]> = {
+  data_profile: ['Profile data', Database],
+  analytics: ['Analyze', ChartColumn],
+  investigation: ['Investigate', ScanSearch],
+  visualization: ['Visualize', Layers],
+  report: ['Report', FileChartColumn],
+  evaluation: ['Evaluate', ShieldCheck],
+};
+
+function AgentSteps({ nodes }: { nodes: GraphNode[] }) {
+  const completed = nodes.filter((node) => node.status === 'completed').length;
+  return (
+    <section className="run-steps">
+      <header>
+        <h3>Agent progress</h3>
+        <span>
+          {nodes.length ? completed + ' of ' + nodes.length + ' complete' : 'Awaiting execution plan'}
+        </span>
+      </header>
+      {nodes.length > 0 && (
+        <ol>
+          {nodes.map((node) => {
+            const [label, Icon] = steps[node.id] ?? [nice(node.agent_type), GitBranch];
+            return (
+              <li key={node.id} data-state={node.status} title={label + ' · ' + nice(node.status)}>
+                <span>
+                  <Icon size={18} />
+                  {node.status === 'completed' && <Check size={12} />}
+                </span>
+                <div>
+                  {label}
+                  <small>{nice(node.status)}</small>
+                </div>
+              </li>
+            );
+          })}
+        </ol>
+      )}
+    </section>
+  );
+}
+
+function Preview({ run }: { run: Run }) {
+  const active = ['running', 'queued', 'pending', 'waiting_for_approval'].includes(run.status);
+  const options = { refetchInterval: active ? 4000 : (false as const), staleTime: 5000 };
+  const graph = useQuery({
+    queryKey: ['investigation-preview', run.id, 'steps', run.status],
+    queryFn: () => api.graph(run.id),
+    ...options,
+  });
+  const files = useQuery({
+    queryKey: ['investigation-preview', run.id, 'files', run.status],
+    queryFn: () => api.artifacts(run.id),
+    ...options,
+  });
+  const source = files.data?.find((f) => f.id === run.dataset_artifact_id);
+  const file = filename(source);
+  const generated = files.data?.filter((item) => item.type !== 'dataset');
+  const path = '/workflows/' + encodeURIComponent(run.id);
+  return (
+    <div className="run-preview">
+      {run.error_summary && <ErrorBox error={run.error_summary} />}
+      {graph.isLoading ? (
+        <Loading label="Loading agent progress…" />
+      ) : graph.isError ? (
+        <ErrorBox error={graph.error} />
+      ) : (
+        <AgentSteps nodes={graph.data ?? []} />
+      )}
+      {files.isError && <ErrorBox error={files.error} />}
+      <div className="preview-actions">
+        <div>
+          {file && (
+            <span title="Recorded dataset file">
+              <FileSpreadsheet size={15} />
+              {file}
+            </span>
+          )}
+          {generated && (
+            <span>
+              <Layers size={15} />
+              {generated.length} {generated.length === 1 ? 'output' : 'outputs'}
+            </span>
+          )}
+          <RunId id={run.id} />
+        </div>
+        <div>
+          {run.status === 'completed' && generated?.some((f) => f.type === 'kpi_table') && (
+            <Link className="btn btn-secondary" to={'/visualizations?run=' + encodeURIComponent(run.id)}>
+              <ChartColumn size={15} />
+              Charts
+            </Link>
+          )}
+          <Link className="btn btn-primary" to={path}>
+            {run.status === 'completed'
+              ? 'View results'
+              : run.status === 'failed'
+                ? 'Review failure'
+                : run.status === 'waiting_for_approval'
+                  ? 'Review approval'
+                  : 'Open investigation'}
+            <ArrowRight size={15} />
+          </Link>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export default function RunTable({ runs }: { runs: Run[] }) {
+  const [selected, setSelected] = useState<string | null>();
+  const expanded = selected === null ? null : (runs.find((run) => run.id === selected)?.id ?? runs[0]?.id);
+  return (
+    <div className="investigation-list">
+      {runs.map((run) => {
+        const open = expanded === run.id;
+        const title = headline(run);
+        const Icon =
+          run.status === 'completed'
+            ? FolderSearch
+            : run.status === 'waiting_for_approval'
+              ? ListChecks
+              : Sparkles;
+        return (
+          <article key={run.id} className="investigation-record" data-expanded={open}>
+            <header>
+              <span className="record-icon">
+                <Icon size={21} />
+              </span>
+              <div className="record-text">
+                <h3>
+                  <Link title={run.task} to={'/workflows/' + encodeURIComponent(run.id)}>
+                    {title}
+                  </Link>
+                </h3>
+                <div>
+                  <span title={sourceName(run)}>
+                    <Database size={14} />
+                    {sourceName(run)}
+                  </span>
+                  <time dateTime={run.updated_at} title={new Date(run.updated_at).toLocaleString()}>
+                    <Clock3 size={13} />
+                    {timeAgo(run.updated_at)}
+                  </time>
+                </div>
+              </div>
+              <Status status={run.status} />
+              <button
+                type="button"
+                aria-label={(open ? 'Collapse ' : 'Preview ') + title}
+                aria-expanded={open}
+                onClick={() => setSelected(open ? null : run.id)}
+              >
+                <ChevronDown size={18} />
+              </button>
+            </header>
+            {open && <Preview run={run} />}
+          </article>
+        );
+      })}
+    </div>
+  );
 }

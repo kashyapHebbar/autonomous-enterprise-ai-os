@@ -8,6 +8,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field, field_validator
 
 from aeai_os.api.auth import RunReader, RunWriter
+from aeai_os.api.input_access import private_member
 from aeai_os.data.sources import (
     DataSourceNotFoundError,
     DataSourceRegistry,
@@ -78,6 +79,8 @@ def build_monitoring_router(store: MonitorStore, sources: DataSourceRegistry) ->
     @router.post("/monitors", status_code=201)
     def create(body: CreateMonitorRequest, actor: RunWriter):
         if body.source_id.startswith("s3://"):
+            if private_member(actor):
+                raise HTTPException(403, "Direct S3 schedules require owner access.")
             from aeai_os.monitoring.engine import allowed_s3_reference
 
             try:
@@ -101,9 +104,10 @@ def build_monitoring_router(store: MonitorStore, sources: DataSourceRegistry) ->
                 raise HTTPException(
                     status_code=422, detail="Registered data source is not currently accessible"
                 ) from None
-            if source.source_type != "local_file" or not source.dataset_uri.lower().endswith(
-                (".csv", ".tsv")
-            ):
+            if source.source_type not in {
+                "local_file",
+                "cloud",
+            } or not source.dataset_uri.lower().endswith((".csv", ".tsv")):
                 raise HTTPException(
                     status_code=422,
                     detail="Scheduled monitoring currently supports registered CSV/TSV or allowlisted S3 sources.",  # noqa: E501

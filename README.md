@@ -64,7 +64,21 @@ make smoke
 make test
 ```
 
-Run the API:
+Build the React console with Node.js 22 or newer. The production build includes
+third-party notices at `/app/third-party-notices.txt`.
+
+```bash
+cd frontend
+npm ci
+npm run build
+cd ..
+```
+
+Start the API and local workers together so queued investigations can run.
+The default local launcher now requires login. On first use choose **Create account**
+and use the one-time code in `.aeai-private/owner-invite.txt`.
+See [Browser accounts and cloud inputs](docs/browser-and-cloud.md) for invitations,
+private workspaces, Amazon S3, Google Cloud Storage and Azure Blob Storage.
 
 ```bash
 make dev
@@ -123,7 +137,7 @@ deployment docs.
 
 ## API Routes
 
-Authentication is disabled by default for local demos. When `AEAI_AUTH_ENABLED=true`, `/runs`
+The local launcher uses invite-only browser accounts. Direct API demos in explicit local mode disable authentication. When `AEAI_AUTH_ENABLED=true`, `/runs`
 and `/admin` endpoints require either `Authorization: Bearer <token>` or
 `X-AEAI-API-Key: <token>`.
 Configure accepted credentials with `AEAI_AUTH_TOKEN_PROFILES` as semicolon-separated
@@ -234,7 +248,7 @@ prefix. Credential references are resolved only inside connector operations.
 
 ## Enterprise Identity And Tenant Isolation
 
-Local development uses `AEAI_AUTH_MODE=local`. Static API tokens use `AEAI_AUTH_MODE=token` and
+The local launcher defaults to `AEAI_AUTH_MODE=session`. Static API tokens use `AEAI_AUTH_MODE=token` and
 profiles in `token=user|name|roles|organization|workspace-a,workspace-b` format. Production supports
 OIDC with `AEAI_AUTH_MODE=oidc`, `AEAI_OIDC_ISSUER`, `AEAI_OIDC_AUDIENCE`, and
 `AEAI_OIDC_JWKS_URL`; install verification support with `pip install ".[identity]"`.
@@ -669,3 +683,11 @@ execution graphs, artifacts, approval decisions, MLflow runs, and deployment his
 This is a prototype platform for local/cloud-ready agent orchestration. Generated analysis should be
 reviewed before production use, especially when workflows depend on external data, code execution,
 approval decisions, or deployment actions.
+
+### React browser checks
+
+With the local stack running, Google Chrome installed and a test account configured per the [browser guide](docs/browser-and-cloud.md), run
+`cd frontend && npm run test:ui` from the project root. The checks use a
+temporary browser profile and stop before submitting an investigation. The
+run detail check uses an existing record when available. Set
+`AEAI_BACKEND_URL` to target another local port.

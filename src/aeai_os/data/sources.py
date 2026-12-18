@@ -11,6 +11,7 @@ from typing import Any, Literal
 from uuid import uuid4
 
 from aeai_os.connectors import ConnectorRegistry
+from aeai_os.data.cloud import CloudError, parse_ref
 from aeai_os.data.warehouse import (
     SnowflakeWarehouseConnector,
     WarehouseConnectorError,
@@ -19,7 +20,7 @@ from aeai_os.data.warehouse import (
 )
 from aeai_os.observability.tracing import start_span
 
-DataSourceType = Literal["local_file", "sqlite", "snowflake"]
+DataSourceType = Literal["local_file", "sqlite", "snowflake", "cloud"]
 ValidationStatus = Literal["ok", "invalid"]
 ALLOWED_LOCAL_DATASET_EXTENSIONS = {".csv", ".tsv", ".json", ".parquet"}
 
@@ -53,7 +54,7 @@ class DataSourceRecord:
         source = "warehouse" if self.source_type in {"sqlite", "snowflake"} else "reference"
         dataset_format = (
             self.source_type
-            if self.source_type != "local_file"
+            if self.source_type not in {"local_file", "cloud"}
             else _local_format(self.dataset_uri)
         )
         return {
@@ -116,13 +117,16 @@ class DataSourceRegistry:
             if not isinstance(records, list) or len(records) > 500:
                 raise ValueError("Local source catalog contains invalid records.")
             for raw in records:
-                if not isinstance(raw, dict) or raw.get("source_type") != "local_file":
+                if not isinstance(raw, dict) or raw.get("source_type") not in {
+                    "local_file",
+                    "cloud",
+                }:
                     continue
                 record = DataSourceRecord(
                     id=str(raw["id"]),
                     name=str(raw["name"]),
-                    source_type="local_file",
-                    connector_id="local-file",
+                    source_type=raw["source_type"],
+                    connector_id=_default_connector_id(raw["source_type"]),
                     credential_profile_id=None,
                     dataset_uri=str(raw["dataset_uri"]),
                     owner=str(raw["owner"]),
@@ -148,7 +152,7 @@ class DataSourceRegistry:
             {
                 "id": x.id,
                 "name": x.name,
-                "source_type": "local_file",
+                "source_type": x.source_type,
                 "dataset_uri": x.dataset_uri,
                 "owner": x.owner,
                 "organization_id": x.organization_id,
@@ -157,7 +161,7 @@ class DataSourceRegistry:
                 "updated_at": x.updated_at.isoformat(),
             }
             for x in self._sources.values()
-            if x.source_type == "local_file"
+            if x.source_type in {"local_file", "cloud"}
         ]
         path.parent.mkdir(parents=True, exist_ok=True)
         if len(items) > 500:
@@ -298,6 +302,15 @@ class DataSourceRegistry:
         ) as span:
             if source.source_type == "local_file":
                 result = _validate_local_file_source(source)
+            elif source.source_type == "cloud":
+                try:
+                    ref = parse_ref(source.dataset_uri, source.organization_id, source.workspace_id)
+                    result = _ok(
+                        "Location allowed. Object access checked at run creation.",
+                        {"provider": ref.scheme},
+                    )
+                except CloudError as exc:
+                    result = _invalid(str(exc), {})
             elif source.source_type == "sqlite":
                 result = _validate_sqlite_source(source)
             elif source.source_type == "snowflake":
@@ -444,13 +457,13 @@ def _default_connector_id(source_type: DataSourceType) -> str:
         return "snowflake-default"
     if source_type == "sqlite":
         return "sqlite-local"
-    return "local-file"
+    return "cloud-object" if source_type == "cloud" else "local-file"
 
 
 def _default_credential_profile_id(source_type: DataSourceType) -> str:
     if source_type == "snowflake":
         return "snowflake-default"
-    return "local-filesystem"
+    return "server-identity" if source_type == "cloud" else "local-filesystem"
 
 
 def _normalize_id(value: str) -> str:

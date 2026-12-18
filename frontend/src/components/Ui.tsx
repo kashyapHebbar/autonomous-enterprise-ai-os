@@ -17,13 +17,13 @@ export const timeAgo = (value: string | null | undefined) => {
 export function Status({status}: {status: string}) {
   const key = status.toLowerCase();
   const cls = ['completed','succeeded','ok','connected','resolved','approved'].includes(key) ? 'good' : ['failed','blocked','denied','critical','high'].includes(key) ? 'bad' : ['running','investigating','queued'].includes(key) ? 'info' : ['waiting_for_approval','pending','new','medium'].includes(key) ? 'warn' : 'neutral';
-  return <span className={`status status-${cls}`}><span className="status-dot" />{nice(status)}</span>;
+  return <span className={`status status-${cls}`}><span className="status-dot" />{key==='ok'?'OK':nice(status)}</span>;
 }
 export function PageHeader({eyebrow, title, description, action}: {eyebrow: string; title: string; description: string; action?: ReactNode}) {
   return <div className="page-header"><div><div className="eyebrow">{eyebrow}</div><h1>{title}</h1><p>{description}</p></div>{action && <div className="page-actions">{action}</div>}</div>;
 }
 export function Metric({label, value, detail, icon}: {label: string; value: ReactNode; detail?: string; icon: ReactNode}) {
-  return <div className="metric"><div className="metric-top"><span>{label}</span><span className="metric-icon">{icon}</span></div><div className="metric-value">{value}</div><div className="metric-detail">{detail || 'Based on current platform data'}</div></div>;
+  return <div className="metric"><div className="metric-top"><span>{label}</span><span className="metric-icon">{icon}</span></div><div className="metric-value">{value}</div>{detail&&<div className="metric-detail">{detail}</div>}</div>;
 }
 export function Panel({title, description, action, children, className = ''}: {title: string; description?: string; action?: ReactNode; children: ReactNode; className?: string}) {
   return <section className={`panel ${className}`}><div className="panel-head"><div><h2>{title}</h2>{description && <p>{description}</p>}</div>{action}</div>{children}</section>;

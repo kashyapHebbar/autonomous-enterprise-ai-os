@@ -2,7 +2,7 @@ import type { Analysis, VisualizationCell, VisualizationCube } from '../types';
 
 export type VizSection = 'spending' | 'risk' | 'opportunities' | 'quality' | 'relationships';
 export type VizKind = 'bar' | 'horizontal' | 'line' | 'area' | 'donut' | 'treemap' | 'stacked' | 'heatmap' | 'scatter' | 'waterfall' | 'box';
-export type VizUnit = 'money' | 'count' | 'score' | 'percent';
+export type VizUnit = 'money' | 'count' | 'score' | 'percent' | 'number';
 export interface VizDatum { name: string; value: number; secondary?: number; count?: number; [key: string]: string | number | undefined }
 export interface VizSpec {
   id: string; section: VizSection; title: string; description: string;
@@ -61,12 +61,14 @@ export function deriveCharts(analysis:Analysis|undefined,cube:VisualizationCube|
     const trend=points(list(analysis.spend_trend),'month','spend').sort((a,b)=>a.name.localeCompare(b.name));
     const genericSeries=points(list(analysis.time_series),'period','value').sort((a,b)=>a.name.localeCompare(b.name));
     const measures=points(list(analysis.measure_summaries),'column','sum');
-    add(spec('spending','monthly-trend','Monthly spending trend','How verified spend changes across recorded months.','area',['area','line','bar','waterfall'],'money',trend.length?trend:genericSeries));
-    add(spec('spending','supplier-totals','Spending by supplier','Compare your largest suppliers and explore concentration.','horizontal',['horizontal','bar','donut','treemap'],'money',supplier.length?supplier:measures));
+    add(spec('spending','monthly-trend','Monthly spending trend','How verified spend changes across recorded months.','area',['area','line','bar','waterfall'],'money',trend));
+    add(spec('spending','supplier-totals','Spending by supplier','Compare your largest suppliers and explore concentration.','horizontal',['horizontal','bar','donut','treemap'],'money',supplier));
+    if(!trend.length) add(spec('spending','time-series','Trend over time','Recorded values by period.','line',['line','area','bar'],'number',genericSeries));
+    if(!supplier.length) add(spec('spending','measure-totals','Totals by numeric field','Each field uses its original units.','horizontal',['horizontal','bar'],'number',measures));
     add(spec('spending','category-share','Category spending mix','Where the recorded budget was allocated.','donut',['donut','bar','horizontal','treemap'],'money',category));
     add(spec('spending','monthly-change','Monthly spending changes','Contribution of each period to changes in the recorded trend.','waterfall',['waterfall','bar','line'],'money',trend.length>=2?trend:[]));
     const risks=list(analysis.supplier_risk_profiles).map(riskScore).filter(r=>r.name&&Number.isFinite(r.value)).sort((a,b)=>b.value-a.value);
-    add(spec('risk','supplier-risk','Supplier risk scores','Heuristic risk scores, not confirmed fraud or compliance findings.','horizontal',['horizontal','bar','donut'],'score',risks));
+    add(spec('risk','supplier-risk','Supplier risk scores','Heuristic risk scores, not confirmed fraud or compliance findings.','horizontal',['horizontal','bar'],'score',risks));
     add(spec('risk','risk-vs-spend','Spending vs. risk score','Compare supplier spending and heuristic risk scores; correlation is not causation.','scatter',['scatter','bar'],'score',risks.filter(r=>r.secondary!==undefined)));
     const anomaly=list(analysis.anomalies);
     const severity=new Map<string,number>();const signals=new Map<string,number>();

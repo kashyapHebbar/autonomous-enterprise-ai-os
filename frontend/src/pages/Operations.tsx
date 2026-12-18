@@ -14,7 +14,7 @@ import '../operations.css';
 
 type QueueFilter = 'all' | 'waiting' | 'running' | 'attention' | 'completed';
 const retryable = (job: OperationsJob) => job.status === 'dead_letter';
-const isAttention = (status: string) => ['dead_letter', 'failed'].includes(status);
+const isAttention = (status: string) => ['dead_letter', 'failed', 'waiting_for_approval'].includes(status);
 const isWaiting = (status: string) => ['queued', 'pending', 'retrying'].includes(status);
 
 function readable(iso: string | null | undefined) {
@@ -69,17 +69,17 @@ export default function Operations() {
 
   const worker = data?.workflow_worker;
   const queue = data?.queue;
-  const monitorOnline = monitors.data?.worker_online;
-  const monitorUnknown = !monitors.data;
-  const workflowOnline = !!worker?.online;
+  const monitorOnline = monitors.isError ? undefined : monitors.data?.worker_online;
+  const monitorUnknown = monitors.isError || !monitors.data;
+  const workflowOnline = !isError && !!worker?.online;
   const bothOnline = workflowOnline && monitorOnline === true;
-  const attentionCount = (queue?.failed ?? 0) + (queue?.dead_letter ?? 0);
+  const attentionCount = (queue?.failed ?? 0) + (queue?.dead_letter ?? 0) + (queue?.waiting_for_approval ?? 0);
   const waitingCount = queue?.queued ?? 0;
   const completedCount = queue?.completed ?? 0;
   const runningCount = queue?.running ?? 0;
   const totalCount = waitingCount + runningCount + completedCount + attentionCount;
-  const hasIssue = !workflowOnline || monitorOnline === false || attentionCount > 0;
-  const healthText = !data ? 'Checking system health' :
+  const hasIssue = monitors.isError || isError || !workflowOnline || monitorOnline === false || attentionCount > 0;
+  const healthText = isError ? 'Workflow status unavailable' : monitors.isError ? 'Monitoring status unavailable' : !data ? 'Checking system health' :
     bothOnline && !attentionCount ? 'Your operations are running smoothly' :
     !workflowOnline ? 'Workflow worker needs attention' :
     monitorOnline === false ? 'Monitoring worker is not responding' :
@@ -97,10 +97,10 @@ export default function Operations() {
   }, [data?.jobs, filter, search]);
   const filters: { key: QueueFilter; label: string; count?: number }[] = [
     { key: 'all', label: 'All jobs', count: data?.jobs.length },
-    { key: 'waiting', label: 'Waiting', count: waitingCount },
-    { key: 'running', label: 'In progress', count: runningCount },
-    { key: 'attention', label: 'Needs attention', count: attentionCount },
-    { key: 'completed', label: 'Completed', count: completedCount },
+    { key: 'waiting', label: 'Waiting', count: data?.jobs.filter(job => isWaiting(job.status)).length },
+    { key: 'running', label: 'In progress', count: data?.jobs.filter(job => job.status === 'running').length },
+    { key: 'attention', label: 'Needs attention', count: data?.jobs.filter(job => isAttention(job.status)).length },
+    { key: 'completed', label: 'Completed', count: data?.jobs.filter(job => job.status === 'completed').length },
   ];
   const segments = [
     { key: 'complete', value: completedCount, label: 'Completed' },
@@ -134,7 +134,7 @@ export default function Operations() {
         <div className="ops-v2-health-icon">{hasIssue ? <AlertTriangle size={30} /> : <HeartPulse size={30} />}</div>
         <span className="ops-v2-health-eyebrow">SYSTEM HEALTH</span>
         <strong>{healthText}</strong>
-        <div className="ops-v2-health-row"><span className={`ops-v2-led ${workflowOnline ? 'on' : 'off'}`} /> Workflow engine <b>{workflowOnline ? 'Online' : 'Offline'}</b></div>
+        <div className="ops-v2-health-row"><span className={`ops-v2-led ${workflowOnline ? 'on' : 'off'}`} /> Workflow engine <b>{isLoading?'Checking':isError?'Unknown':workflowOnline ? 'Online' : 'Offline'}</b></div>
         <div className="ops-v2-health-row"><span className={`ops-v2-led ${monitorOnline ? 'on' : 'off'}`} /> Monitoring <b>{monitorUnknown ? 'Unknown' : monitorOnline ? 'Online' : 'Offline'}</b></div>
       </div>
     </header>
@@ -164,14 +164,14 @@ export default function Operations() {
           <div className="ops-v2-service-foot"><span><CircleDot size={14}/> {monitors.data?.enabled_monitors ?? 0} enabled monitors</span><Link to="/monitoring">Manage schedules <ArrowUpRight size={14}/></Link></div>
         </div>
         <div className="ops-v2-panel ops-v2-overview">
-          <div className="ops-v2-panel-title"><div><span className="ops-v2-eyebrow">WORKLOAD</span><h2>Execution overview</h2><p>Job distribution across recorded queue states.</p></div><span className="ops-v2-total">{totalCount} total</span></div>
+          <div className="ops-v2-panel-title"><div><span className="ops-v2-eyebrow">WORKLOAD</span><h2>Execution overview</h2><p>All recorded jobs except dismissed ones.</p></div><span className="ops-v2-total">{totalCount} total</span></div>
           <div className="ops-v2-overview-display"><div className="ops-v2-ring" style={{ background: totalCount ? `conic-gradient(#36d5b1 0 ${100 * completedCount/totalCount}%, #777af6 ${100 * completedCount/totalCount}% ${100 * (completedCount + runningCount)/totalCount}%, #6baaff ${100 * (completedCount + runningCount)/totalCount}% ${100 * (completedCount + runningCount + waitingCount)/totalCount}%, #f2b26d ${100 * (completedCount + runningCount + waitingCount)/totalCount}% 100%)` : undefined }}><div><strong>{totalCount}</strong><small>Jobs recorded</small></div></div><div className="ops-v2-legend">{segments.map(s => <div key={s.key} className={`ops-v2-legend-${s.key}`}><span><i/>{s.label}</span><b>{s.value}</b></div>)}</div></div>
           <div className="ops-v2-overview-foot"><div><span>Worker readiness</span><strong>{workflowOnline ? (worker?.active ? 'Processing' : 'Ready for work') : 'Requires attention'}</strong></div><Link to="/workflows">Open investigations <ArrowRight size={15}/></Link></div>
         </div>
       </section>
 
       <section className="ops-v2-panel ops-v2-queue">
-        <div className="ops-v2-panel-title ops-v2-queue-head"><div><span className="ops-v2-eyebrow">INVESTIGATION ACTIVITY</span><h2>Workflow queue <span>{data.jobs.length}</span></h2><p>Review recent jobs, inspect results, and retry eligible failures.</p></div><Link to="/workflows" className="ops-v2-link">All investigations <ArrowUpRight size={15}/></Link></div>
+        <div className="ops-v2-panel-title ops-v2-queue-head"><div><span className="ops-v2-eyebrow">INVESTIGATION ACTIVITY</span><h2>Workflow queue <span>{data.jobs.length}</span></h2><p>Showing up to 50 recent jobs. Open an investigation to inspect its results.</p></div><Link to="/workflows" className="ops-v2-link">All investigations <ArrowUpRight size={15}/></Link></div>
         <div className="ops-v2-queue-tools"><div className="ops-v2-tabs" role="group" aria-label="Filter workflow jobs">{filters.map(f => <button type="button" key={f.key} onClick={() => setFilter(f.key)} className={filter === f.key ? 'selected' : ''} aria-pressed={filter === f.key}>{f.label} <span>{f.count ?? 0}</span></button>)}</div><label className="ops-v2-search"><Search size={16}/><span className="ops-v2-sr">Search workflow jobs</span><input value={search} onChange={e => setSearch(e.target.value)} placeholder="Find an investigation…" /></label></div>
         {jobs.length ? <div className="ops-v2-jobs"><div className="ops-v2-job-cols"><span>INVESTIGATION</span><span>STATUS</span><span>ATTEMPTS</span><span>ACTION</span></div>{jobs.map(job => <div className="ops-v2-job" key={job.id}><div className="ops-v2-job-title"><span className={`ops-v2-job-symbol ${isAttention(job.status) ? 'alert' : job.status === 'completed' ? 'complete' : 'default'}`}>{job.status === 'completed' ? <Check size={17}/> : isAttention(job.status) ? <AlertTriangle size={17}/> : job.status === 'running' ? <Play size={17}/> : <Clock3 size={17}/>}</span><div><Link title={job.task} to={`/workflows/${encodeURIComponent(job.run_id)}`}>{job.task}</Link><small>{readable(job.created_at)}{job.error_summary ? ` · ${job.error_summary}` : ''}</small></div></div><span className={`ops-v2-job-badge ${isAttention(job.status) ? 'attention' : job.status === 'completed' ? 'complete' : job.status === 'running' ? 'running' : 'waiting'}`}><span className="ops-v2-led" />{statusLabel(job.status)}</span><span className="ops-v2-job-attempt">{job.attempt_count} / {job.max_attempts}</span><div className="ops-v2-job-actions"><Link title="Open investigation" to={`/workflows/${encodeURIComponent(job.run_id)}`}>View <ArrowUpRight size={14}/></Link>{retryable(job) && <button type="button" disabled={busy === job.id} onClick={() => void retry(job)}>{busy === job.id ? <LoaderCircle className="ops-v2-spinning" size={14}/> : <RotateCcw size={14}/>} Retry</button>}</div></div>)}</div> : <div className="ops-v2-empty"><span><CheckCircle2 size={23}/></span><strong>{search || filter !== 'all' ? 'No matching jobs' : 'Your queue is clear'}</strong><p>{search || filter !== 'all' ? 'Try changing your search or status filter.' : 'New investigations will appear here as soon as they are submitted.'}</p>{(search || filter !== 'all') && <button type="button" onClick={() => {setFilter('all');setSearch('');}}>Clear filters</button>}</div>}
       </section>

@@ -38,3 +38,6 @@ node_modules/
 
 # Downloaded full-size public dataset; retain the small reproducible sample
 /examples/government/*_raw.csv
+
+# Private local accounts and one-time setup code
+/.aeai-private/

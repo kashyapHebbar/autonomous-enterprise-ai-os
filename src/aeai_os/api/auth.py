@@ -15,13 +15,18 @@ from aeai_os.security.auth import (
     ensure_permission,
 )
 from aeai_os.security.oidc import authenticated_user_from_oidc_token, bearer_token
+from aeai_os.security.sessions import COOKIE
 from aeai_os.settings import get_settings
 
 
 def get_current_user(request: Request) -> AuthenticatedUser:
     settings = get_settings()
     try:
-        if settings.auth_mode == "oidc":
+        if hasattr(request.app.state, "accounts"):
+            user = request.app.state.accounts.lookup(request.cookies.get(COOKIE, ""))
+            if not user or request.headers.get("X-AEAI-User", user.id) != user.id:
+                raise AuthenticationError("Sign in to continue.")
+        elif settings.auth_mode == "oidc":
             user = authenticated_user_from_oidc_token(
                 bearer_token(request.headers),
                 issuer=settings.oidc_issuer,
@@ -68,6 +73,10 @@ class SessionResponse(BaseModel):
 
 def build_auth_router() -> APIRouter:
     router = APIRouter(prefix="/auth", tags=["auth"])
+
+    @router.get("/mode")
+    def auth_mode():
+        return {"mode": get_settings().auth_mode}
 
     @router.get("/me", response_model=SessionResponse)
     def current_session(user: Annotated[AuthenticatedUser, Depends(get_current_user)]):

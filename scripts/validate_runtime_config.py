@@ -81,9 +81,9 @@ def validate_runtime_config(env: Mapping[str, str], *, component: str) -> list[s
         required.add("AEAI_AUTH_TOKEN_PROFILES")
     elif auth_mode == "oidc":
         required.update({"AEAI_OIDC_ISSUER", "AEAI_OIDC_AUDIENCE", "AEAI_OIDC_JWKS_URL"})
-    elif auth_mode != "local":
-        errors.append("AEAI_AUTH_MODE must be one of: local, token, oidc.")
-    if normalized_env in PRODUCTION_ENVS and auth_mode == "local":
+    elif auth_mode not in {"local","session"}:
+        errors.append("AEAI_AUTH_MODE must be one of: local, session, token, oidc.")
+    if normalized_env in PRODUCTION_ENVS and auth_mode in {"local","session"}:
         errors.append("Production-like environments require token or OIDC authentication.")
 
     trace_exporter = _value(env, "AEAI_TRACE_EXPORTER").lower()

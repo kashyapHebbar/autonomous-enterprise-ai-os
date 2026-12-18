@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from aeai_os.data.cloud import read_csv, save_snapshot
 from aeai_os.data.sources import DataSourceRegistry
 from aeai_os.monitoring.store import MonitorStore
 from aeai_os.schemas.enums import ArtifactType, RunStatus
@@ -322,7 +323,14 @@ def execute_claim(
                 monitor["source_id"], monitor["organization_id"], monitor["workspace_id"]
             )
         )
-        fingerprint = fingerprint_source(source)
+        snapshot = None
+        if source.source_type == "cloud":
+            snapshot = read_csv(
+                source.dataset_uri, monitor["organization_id"], monitor["workspace_id"]
+            )
+            fingerprint = hashlib.sha256(snapshot).hexdigest()
+        else:
+            fingerprint = fingerprint_source(source)
         if (
             monitor["only_on_change"]
             and not monitor["force_once"]
@@ -344,11 +352,17 @@ def execute_claim(
             },
         )
         run_id = run.id
+        uri = source.dataset_uri
+        metadata = source.dataset_metadata()
+        if snapshot is not None:
+            stored = save_snapshot(artifact_store, run_id, uri, snapshot)
+            metadata.update(stored.metadata, source="cloud_snapshot", format="csv")
+            uri = stored.uri
         repository.add_artifact(
             run_id=run_id,
             artifact_type=ArtifactType.DATASET,
-            uri=source.dataset_uri,
-            metadata=source.dataset_metadata(),
+            uri=uri,
+            metadata=metadata,
         )
         execute_fn(
             repository=repository,

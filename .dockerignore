@@ -19,3 +19,4 @@ reports
 *.backup-*
 .env
 .env.*
+.aeai-private

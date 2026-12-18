@@ -48,10 +48,10 @@ def create_app(
     from aeai_os.workflows.queue import build_workflow_queue
 
     settings = get_settings()
-    if settings.auth_mode not in {"local", "token", "oidc"}:
+    if settings.auth_mode not in {"local", "session", "token", "oidc"}:
         raise ValueError("Unsupported authentication mode")
     if settings.environment.lower() in {"production", "prod", "staging"}:
-        if settings.auth_mode == "local":
+        if settings.auth_mode in {"local", "session"}:
             raise ValueError("Production requires token or OIDC authentication")
         if settings.auth_mode == "token" and not settings.auth_token_profiles:
             raise ValueError("Production token authentication requires configured profiles")
@@ -91,6 +91,38 @@ def create_app(
     app.state.data_source_registry = data_source_registry
     app.state.agent_registry = agent_registry
     app.state.policy_registry = policy_registry
+    if settings.auth_mode == "session":
+        import os
+
+        from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+        from aeai_os.api.accounts import account_router
+        from aeai_os.security.auth import parse_workspace_ids
+        from aeai_os.security.sessions import Accounts
+
+        app.add_middleware(
+            TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "testserver"]
+        )
+        app.state.accounts = Accounts(
+            Path(os.environ.get("AEAI_ACCOUNT_DIR", ".aeai-private")),
+            settings.auth_local_organization_id,
+            parse_workspace_ids(settings.auth_local_workspace_ids)[0],
+        )
+        app.include_router(account_router(app.state.accounts))
+
+        @app.middleware("http")
+        async def browser_session(request, call_next):
+            if (
+                request.method not in {"GET", "HEAD", "OPTIONS"}
+                and request.headers.get("X-AEAI-Client") != "workspace"
+            ):
+                return JSONResponse(
+                    status_code=403, content={"detail": "Missing workspace request header."}
+                )
+            response = await call_next(request)
+            if not request.url.path.startswith("/app/assets/"):
+                response.headers["cache-control"] = "no-store"
+            return response
 
     class RequestBodyLimitMiddleware:
         def __init__(self, wrapped_app, max_body_bytes: int):
@@ -183,7 +215,11 @@ def create_app(
 
     @app.exception_handler(RequestValidationError)
     async def redacted_validation_exception(request, exc):
-        del request
+        if request.url.path.startswith("/auth/"):
+            return JSONResponse(
+                status_code=422,
+                content={"detail": "Check username, password and invitation format."},
+            )
         return JSONResponse(
             status_code=422,
             content={"detail": jsonable_encoder(redact_value(exc.errors()))},
@@ -231,7 +267,11 @@ def create_app(
 
     @app.get("/health")
     def health() -> dict:
-        return build_health_payload()
+        return build_health_payload(
+            settings,
+            registered_agents=len(app.state.agent_registry.list_agent_types()),
+            queue_configured=app.state.workflow_queue is not None,
+        )
 
     app.include_router(
         build_runs_router(

@@ -1,40 +1,259 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis } from 'recharts';
-import { Activity, ArrowRight, ArrowUpRight, BarChart3, CheckCircle2, CircleAlert, Clock3, Database, FileStack, MessageCircle, PlayCircle, Plus, ShieldCheck, Sparkles, Wallet } from 'lucide-react';
+import ActivityReport from '../components/ActivityReport';
+import {
+  Activity,
+  ArrowRight,
+  ArrowUpRight,
+  BarChart3,
+  CalendarDays,
+  CheckCircle2,
+  ChevronRight,
+  CircleAlert,
+  Database,
+  FileStack,
+  MessageCircle,
+  Plus,
+  Sparkles,
+  ChevronDown,
+  Gauge,
+  RadioTower,
+  Layers3,
+  SlidersHorizontal,
+  ShieldCheck,
+  Wallet,
+  ScanSearch,
+  ChartSpline,
+  ListChecks,
+} from 'lucide-react';
+import SignalGlobe from '../components/SignalGlobe';
+import AnalysisBrief from '../components/AnalysisBrief';
+import { templates } from '../components/QuickStartWizard';
 import { api } from '../api';
 import Composer from '../components/Composer';
-import RunTable from '../components/RunTable';
+
 import IntelligenceOverview from '../components/IntelligenceOverview';
 import OperationsBanner from '../components/OperationsBanner';
 import MonitoringSnapshot from '../components/MonitoringSnapshot';
 import IntelligencePerformance from '../components/IntelligencePerformance';
-import { Empty, ErrorBox, Loading, Panel, Status, timeAgo } from '../components/Ui';
+import { ErrorBox, Loading, Panel, Status, timeAgo } from '../components/Ui';
 
-const running=new Set(['running','pending','queued','waiting_for_approval']);
-export default function Home(){
-  const q=useQuery({queryKey:['runs'],queryFn:api.runs,refetchInterval:7000});const runs=q.data??[];
-  const cases=useQuery({queryKey:['investigations-summary'],queryFn:api.investigationSummary,refetchInterval:15000});
-  const ordered=useMemo(()=>[...runs].sort((a,b)=>+new Date(b.updated_at)-+new Date(a.updated_at)),[runs]);
-  const completed=runs.filter(r=>r.status==='completed').length;const active=runs.filter(r=>running.has(r.status));const attention=runs.filter(r=>r.status==='failed'||r.status==='waiting_for_approval');
-  const timeline=useMemo(()=>{const months:Array<{date:string;completed:number;other:number}>=[];const now=new Date();for(let n=5;n>=0;n--){const d=new Date(now.getFullYear(),now.getMonth()-n,1);const group=runs.filter(r=>{const x=new Date(r.created_at);return x.getFullYear()===d.getFullYear()&&x.getMonth()===d.getMonth();});months.push({date:d.toLocaleDateString('en-US',{month:'short'}),completed:group.filter(r=>r.status==='completed').length,other:group.filter(r=>r.status!=='completed').length});}return months;},[runs]);
-  return <div className="page ux-home">
-    <section className="ux-home-hero"><div className="ux-hero-grid"/><div className="ux-home-hero-inner"><span className="ux-hero-eyebrow"><Sparkles size={14}/> ENTERPRISE INTELLIGENCE <i/> YOUR COMMAND CENTER</span><h1>Good decisions start<br/>with <em>better intelligence.</em></h1><p>Turn business questions into evidence-backed investigations, clear dashboards, and actionable results.</p><div className="ux-hero-actions"><button type="button" className="btn btn-primary ux-hero-primary" onClick={()=>window.dispatchEvent(new Event('aeai:new-workflow'))}><Plus size={17}/> New investigation <ArrowRight size={16}/></button><Link to="/artifacts" className="btn ux-hero-secondary"><FileStack size={17}/> Browse results</Link></div></div><div className="ux-hero-art" aria-hidden="true"><div className="ux-hero-halo ux-hero-halo-one"/><div className="ux-hero-halo ux-hero-halo-two"/><div className="ux-hero-center"><Sparkles size={42}/></div><span className="ux-hero-icon ux-hero-icon-a"><BarChart3 size={24}/></span><span className="ux-hero-icon ux-hero-icon-b"><Activity size={22}/></span><span className="ux-hero-icon ux-hero-icon-c"><ShieldCheck size={21}/></span></div></section>
-    <div className="ux-stat-grid"><div className="ux-stat ux-stat-purple"><div><span>Total investigations</span><strong>{runs.length}</strong><small>All recorded workflows</small></div><span className="ux-stat-icon"><Activity size={20}/></span></div><div className="ux-stat ux-stat-teal"><div><span>Completed analyses</span><strong>{completed}</strong><small>{runs.length?`${Math.round(completed*100/runs.length)}% completion rate`:'Waiting for first analysis'}</small></div><span className="ux-stat-icon"><CheckCircle2 size={20}/></span></div><div className="ux-stat ux-stat-amber"><div><span>Need attention</span><strong>{attention.length}</strong><small>Failed or awaiting approval</small></div><span className="ux-stat-icon"><CircleAlert size={20}/></span></div><div className="ux-stat ux-stat-blue"><div><span>Risk cases</span><strong>{cases.data?.total??'—'}</strong><small>{cases.data?`${cases.data.new} new for review`:'Checking case records'}</small></div><span className="ux-stat-icon"><ShieldCheck size={20}/></span></div></div>
-    <div className="ux-home-overview"><Panel title="Investigation activity" description="Actual workflows created during the past six calendar months" action={<Link to="/workflows" className="text-action">View all <ArrowUpRight size={14}/></Link>}>
-      {runs.length?<div className="ux-home-trend"><div className="ux-chart-legend"><span><i className="ux-legend-purple"/> Completed</span><span><i className="ux-legend-teal"/> Other statuses</span></div><ResponsiveContainer width="100%" height="100%"><AreaChart data={timeline} margin={{left:4,right:10,top:12,bottom:0}}><defs><linearGradient id="ux-completed" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#8d82ff" stopOpacity={.3}/><stop offset="100%" stopColor="#8d82ff" stopOpacity={0}/></linearGradient></defs><CartesianGrid vertical={false} stroke="var(--chart-grid)" strokeDasharray="3 7"/><XAxis dataKey="date" axisLine={false} tickLine={false} tick={{fill:'var(--text-muted)',fontSize:11}}/><Tooltip contentStyle={{background:'var(--tooltip-bg)',border:'1px solid var(--border)',borderRadius:12,color:'var(--text)'}}/><Area type="monotone" dataKey="completed" name="Completed" stroke="#968dff" fill="url(#ux-completed)" strokeWidth={3}/><Area type="monotone" dataKey="other" name="Other statuses" stroke="#3ad6bd" fill="transparent" strokeWidth={2}/></AreaChart></ResponsiveContainer></div>:<Empty title="Your dashboard is ready" description="Run an investigation to see trends here. We never fabricate activity."/>}
-    </Panel><Panel title="What needs your attention" description="Live workflow and case activity" action={<Link to="/investigations" className="text-action">Review cases <ArrowRight size={14}/></Link>}>
-      {attention.length?<div className="ux-action-list">{attention.slice(0,5).map(r=><Link key={r.id} to={`/workflows/${encodeURIComponent(r.id)}`} className="ux-action-item"><span className="ux-action-symbol"><CircleAlert size={18}/></span><span><strong>{r.task}</strong><small>Updated {timeAgo(r.updated_at)}</small></span><Status status={r.status}/></Link>)}</div>:active.length?<div className="ux-action-list">{active.slice(0,5).map(r=><Link key={r.id} to={`/workflows/${encodeURIComponent(r.id)}`} className="ux-action-item"><span className="ux-action-symbol"><PlayCircle size={18}/></span><span><strong>{r.task}</strong><small>Updated {timeAgo(r.updated_at)}</small></span><Status status={r.status}/></Link>)}</div>:<div className="ux-all-clear"><CheckCircle2 size={25}/><strong>You're all caught up</strong><p>No workflows currently need your attention.</p></div>}
-    </Panel></div>
-    <OperationsBanner/>
-    <MonitoringSnapshot/>
-    <IntelligenceOverview/>
-    <IntelligencePerformance/>
-    <section className="ux-quick-section"><div className="section-title"><div><span className="eyebrow">YOUR WORKSPACE</span><h2>Everything you need, one click away</h2><p>Explore, investigate, compare, and share the evidence behind your decisions.</p></div></div><div className="ux-quick-grid">
-      {([{title:'Explore data',description:'Understand datasets and their quality.',path:'/data/explore',icon:Database,style:'teal'}, {title:'Ask your AI Analyst',description:'Question saved findings with visible evidence.',path:'/analyst',icon:MessageCircle,style:'purple'}, {title:'Compare results',description:'Understand what changed between analyses.',path:'/compare',icon:BarChart3,style:'amber'}, {title:'Track AI usage',description:'Keep model calls and spending visible.',path:'/usage',icon:Wallet,style:'blue'}] as const).map(item=><Link to={item.path} key={item.path} className="ux-quick-card"><span className={`ux-quick-icon ux-tone-${item.style}`}><item.icon size={21}/></span><strong>{item.title}</strong><p>{item.description}</p><ArrowUpRight size={17} className="ux-quick-arrow"/></Link>)}
-    </div></section>
-    <section className="ux-home-compose"><div className="section-title"><div><span className="eyebrow">ASK YOUR AGENTS</span><h2>Have a business question?</h2><p>Describe what to investigate. Your existing governed analysis engine does the work.</p></div></div><Composer/></section>
-    <Panel title="Recent investigations" description="Your latest saved workflow records" action={<Link to="/workflows" className="text-action">All investigations <ArrowRight size={15}/></Link>}>{q.isLoading?<Loading/>:q.isError?<ErrorBox error={q.error}/>:ordered.length?<RunTable runs={ordered.slice(0,6)}/>:<div className="ux-first-steps"><Clock3 size={25}/><strong>No investigations yet</strong><p>Use New investigation to create your first analysis with a demo dataset or your own source.</p><button type="button" className="btn btn-primary" onClick={()=>window.dispatchEvent(new Event('aeai:new-workflow'))}><Plus size={15}/> Get started</button></div>}</Panel>
-  </div>;
+function InvestigationPrompt() {
+  const [question, setQuestion] = useState('');
+  const icons = [ScanSearch, ChartSpline, ListChecks];
+  const shortNames = ['Procurement', 'Sales', 'Data quality'];
+  return (
+    <section className="investigate">
+      <SignalGlobe />
+      <div className="investigate-body">
+        <div className="investigate-date">
+          <CalendarDays size={14} />
+          {new Date().toLocaleDateString('en-US', {
+            weekday: 'long',
+            month: 'long',
+            day: 'numeric',
+            year: 'numeric',
+          })}
+        </div>
+        <h1>
+          What should we investigate<span>?</span>
+        </h1>
+        <form
+          className="question-box"
+          onSubmit={(e) => {
+            e.preventDefault();
+            window.dispatchEvent(new CustomEvent('aeai:new-workflow', { detail: question }));
+          }}
+        >
+          <Sparkles size={20} />
+          <input
+            aria-label="Investigation question"
+            placeholder="Ask a question about your data…"
+            maxLength={4000}
+            value={question}
+            onChange={(e) => setQuestion(e.target.value)}
+          />
+          <button type="submit" title="Start an investigation" aria-label="Start an investigation">
+            <ArrowRight size={21} />
+          </button>
+        </form>
+        <div className="starter" role="group" aria-label="Investigation templates">
+          {templates.map(({ name }, i) => {
+            const Icon = icons[i];
+            return (
+              <button
+                type="button"
+                aria-label={name}
+                key={name}
+                onClick={() => window.dispatchEvent(new CustomEvent('aeai:new-workflow', { detail: i }))}
+              >
+                <Icon size={14} />
+                <span className="long-template">{name}</span>
+                <span className="short-template">{shortNames[i]}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+export default function Home() {
+  const q = useQuery({ queryKey: ['runs'], queryFn: api.runs, refetchInterval: 7000 });
+  const runs = q.data ?? [];
+  const cases = useQuery({
+    queryKey: ['investigations-summary'],
+    queryFn: api.investigationSummary,
+    refetchInterval: 15000,
+  });
+  const ordered = useMemo(
+    () => [...runs].sort((a, b) => +new Date(b.updated_at) - +new Date(a.updated_at)),
+    [runs],
+  );
+  const completed = runs.filter((r) => r.status === 'completed').length;
+  const attention = runs.filter((r) => r.status === 'failed' || r.status === 'waiting_for_approval');
+  const stats = [
+    {
+      label: 'Investigations',
+      value: q.data?.length,
+      icon: Activity,
+      tone: 'mint',
+      path: '/workflows',
+    },
+    {
+      label: 'Completed',
+      value: q.data && completed,
+      icon: CheckCircle2,
+      tone: 'blue',
+      path: '/workflows?status=completed',
+    },
+    {
+      label: 'Needs attention',
+      value: q.data && attention.length,
+      icon: CircleAlert,
+      tone: 'gold',
+      path: '/workflows?status=attention',
+    },
+    {
+      label: 'Risk cases',
+      value: cases.data?.total,
+      icon: ShieldCheck,
+      tone: 'iris',
+      path: '/investigations',
+    },
+  ];
+  const actions = [
+    { title: 'Browse results', path: '/artifacts', icon: FileStack, tone: 'mint' },
+    { title: 'Explore data', path: '/data/explore', icon: Database, tone: 'mint' },
+    { title: 'Ask AI Analyst', path: '/analyst', icon: MessageCircle, tone: 'iris' },
+    { title: 'Compare analyses', path: '/compare', icon: BarChart3, tone: 'blue' },
+    { title: 'Track AI usage', path: '/usage', icon: Wallet, tone: 'gold' },
+  ];
+  const [extra, setExtra] = useState<Record<string, boolean>>({});
+  const tools = [
+    { name: 'All findings', Icon: Layers3, Component: IntelligenceOverview },
+    { name: 'Monitoring & alerts', Icon: RadioTower, Component: MonitoringSnapshot },
+    { name: 'Performance', Icon: Gauge, Component: IntelligencePerformance },
+    { name: 'Custom investigation', Icon: SlidersHorizontal, Component: Composer },
+  ];
+  return (
+    <div className="page overview">
+      <InvestigationPrompt />
+      <div className="summary-grid pulse-strip">
+        {stats.map((item) => (
+          <Link key={item.label} to={item.path} className="summary-item">
+            <span className={'tile ' + item.tone}>
+              <item.icon size={21} />
+            </span>
+            <div>
+              <span>{item.label}</span>
+              <strong>{item.value ?? '—'}</strong>
+            </div>
+            <ArrowUpRight size={15} />
+          </Link>
+        ))}
+      </div>
+      {cases.isError && <ErrorBox error={cases.error} />}
+      {completed > 0 && <AnalysisBrief />}
+      <div className="launch-grid">
+        <Panel
+          title="Recent investigations"
+          className="recent-panel"
+          action={
+            <Link className="text-action" to="/workflows">
+              View all <ArrowRight size={14} />
+            </Link>
+          }
+        >
+          {q.isLoading ? (
+            <Loading />
+          ) : q.isError ? (
+            <ErrorBox error={q.error} />
+          ) : ordered.length ? (
+            ordered.slice(0, 5).map((r) => (
+              <Link
+                key={r.id}
+                className="launch-row recent-run"
+                to={'/workflows/' + encodeURIComponent(r.id)}
+              >
+                <Activity size={17} />
+                <b title={r.task}>{r.task.split('\n')[0]}</b>
+                <Status status={r.status} />
+                <small>{timeAgo(r.updated_at)}</small>
+                <ChevronRight size={16} />
+              </Link>
+            ))
+          ) : (
+            <p className="no-runs">
+              Choose a template above or enter a question to start your first investigation.
+            </p>
+          )}
+        </Panel>
+        <Panel title="Quick actions" className="shortcuts">
+          {actions.map((item) => (
+            <Link className="launch-row" key={item.path} to={item.path}>
+              <item.icon className={item.tone} size={18} />
+              <b>{item.title}</b>
+              <ArrowUpRight size={16} />
+            </Link>
+          ))}
+        </Panel>
+      </div>
+      {runs.length > 0 && <ActivityReport runs={runs} />}
+      <OperationsBanner />
+      <section className="overview-tools">
+        <header>
+          <h2>Workspace tools</h2>
+          <button
+            type="button"
+            className="text-action"
+            onClick={()=>window.dispatchEvent(new Event('aeai:new-workflow'))}
+          >
+            <Plus size={15} />
+            New investigation
+          </button>
+        </header>
+        {tools.map(({ name, Icon, Component }) => (
+          <div className="tool-section" key={name}>
+            <button
+              type="button"
+              aria-expanded={!!extra[name]}
+              onClick={() => setExtra((old) => ({ ...old, [name]: !old[name] }))}
+            >
+              <Icon size={17} />
+              {name}
+              <ChevronDown size={17} />
+            </button>
+            {(extra[name] || (name === 'Custom investigation' && name in extra)) && (
+              <div hidden={!extra[name]} className="tool-body">
+                <Component />
+              </div>
+            )}
+          </div>
+        ))}
+      </section>
+    </div>
+  );
 }
