@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from threading import BoundedSemaphore
 from urllib.parse import urlparse
 from uuid import uuid4
@@ -15,7 +16,16 @@ from aeai_os.scaling.risk import latest_scan, set_scan_action, start_scan
 from aeai_os.scaling.summary import ScalingError, stream_financial_summary
 from aeai_os.schemas.enums import AgentEventType
 
-_scan_capacity = BoundedSemaphore(1)
+
+def _build_scan_semaphore() -> BoundedSemaphore:
+    try:
+        slots = max(1, min(16, int(os.getenv("AEAI_SCALING_CONCURRENCY", "4"))))
+    except ValueError:
+        slots = 4
+    return BoundedSemaphore(slots)
+
+
+_scan_capacity = _build_scan_semaphore()
 
 
 def build_scaling_router(repository, artifact_store) -> APIRouter:

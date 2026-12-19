@@ -20,7 +20,7 @@ from aeai_os.runs.models import AgentEventRecord
 from aeai_os.runs.repository import utc_now
 from aeai_os.schemas.enums import AgentEventType, ArtifactType
 
-DEFAULT_MAX_ROWS = 500_000
+DEFAULT_MAX_ROWS = 1_000_000
 
 
 def _amount(value: Any) -> Decimal | None:

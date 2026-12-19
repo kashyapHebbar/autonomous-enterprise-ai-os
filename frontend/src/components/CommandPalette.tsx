@@ -11,53 +11,41 @@ import {
   Home,
   Keyboard,
   MessageCircle,
+  Moon,
+  Plus,
   RadioTower,
   ServerCog,
   Search,
   Settings2,
+  ShieldCheck,
   Sparkles,
+  Sun,
+  Wallet,
   X,
 } from 'lucide-react';
+import { updateUiPrefs, useUiPrefs } from '../lib/uiPreferences';
 import type { Run } from '../types';
+
 const destinations = [
-  { name: 'Overview', hint: 'Home and recent activity', path: '/', icon: Home },
-  { name: 'Investigations', hint: 'Workflow history and new analyses', path: '/workflows', icon: Activity },
-  { name: 'Data Sources', hint: 'Registered datasets and connectors', path: '/data', icon: Database },
-  { name: 'Results Library', hint: 'Reports, charts and saved results', path: '/artifacts', icon: FileStack },
-  { name: 'AI Insights', hint: 'Charts and calculated findings', path: '/intelligence', icon: Sparkles },
-  { name: 'AI Analyst', hint: 'Ask questions about saved results', path: '/analyst', icon: MessageCircle },
-  {
-    name: 'Visualization Studio',
-    hint: 'Interactive charts, filters and saved dashboard views',
-    path: '/visualizations',
-    icon: ChartNoAxesCombined,
-  },
-  {
-    name: 'Compare Analyses',
-    hint: 'See what changed between runs',
-    path: '/compare',
-    icon: GitCompareArrows,
-  },
-  {
-    name: 'Intelligence Monitoring',
-    hint: 'Scheduled investigations and alerts',
-    path: '/monitoring',
-    icon: RadioTower,
-  },
-  {
-    name: 'Operations Center',
-    hint: 'Workflow queue, workers, and retries',
-    path: '/operations',
-    icon: ServerCog,
-  },
-  { name: 'Settings', hint: 'Display preferences', path: '/settings', icon: Settings2 },
-  { name: 'Data Explorer', hint: 'Inspect dataset columns', path: '/data/explore', icon: Database },
-  { name: 'Big Data Explorer', hint: 'Large dataset screening', path: '/scale', icon: Database },
-  { name: 'Review Cases', hint: 'Risk investigations', path: '/investigations', icon: Activity },
-  { name: 'AI Usage', hint: 'Model calls and costs', path: '/usage', icon: ChartNoAxesCombined },
-  { name: 'Governance', hint: 'Review access and policies', path: '/governance', icon: Settings2 },
-  { name: 'System Monitoring', hint: 'Observability and metrics', path: '/observability', icon: Activity },
+  { name: 'Overview', aliases: 'home dashboard summary', hint: 'Home and recent activity', path: '/', icon: Home },
+  { name: 'Investigations', aliases: 'workflows runs analyses history', hint: 'Workflow history and new analyses', path: '/workflows', icon: Activity },
+  { name: 'Data & Connectors', aliases: 'data sources connectors warehouse cloud s3 snowflake', hint: 'Registered datasets and live connectors', path: '/data', icon: Database },
+  { name: 'Deliverables Vault', aliases: 'results library artifacts reports pdf exports', hint: 'Reports, charts and saved deliverables', path: '/artifacts', icon: FileStack },
+  { name: 'Executive Insights', aliases: 'ai insights intelligence forecast supplier risk kpis', hint: 'Forecasts, supplier risk and findings', path: '/intelligence', icon: Sparkles },
+  { name: 'Visualization Studio', aliases: 'charts dashboard views cohorts filters', hint: 'Interactive charts, filters and saved views', path: '/visualizations', icon: ChartNoAxesCombined },
+  { name: 'AI Analyst Copilot', aliases: 'ai analyst ask questions calculations python', hint: 'Ask grounded questions or run calculations', path: '/analyst', icon: MessageCircle },
+  { name: 'Compare Runs', aliases: 'compare analyses diff delta baseline', hint: 'Side-by-side metric and finding diffs', path: '/compare', icon: GitCompareArrows },
+  { name: 'Risk Case Triage', aliases: 'review cases investigations anomalies fraud risk queue', hint: 'Triage flagged anomalies and dispositions', path: '/investigations', icon: ShieldCheck },
+  { name: 'Scheduled Watchtower', aliases: 'intelligence monitoring alerts schedules cron', hint: 'Scheduled checks and alert inbox', path: '/monitoring', icon: RadioTower },
+  { name: 'Runtime & Queues', aliases: 'operations center workers dead letter retry health', hint: 'Worker heartbeats, job queue and retries', path: '/operations', icon: ServerCog },
+  { name: 'Streaming Scale Lab', aliases: 'big data explorer large csv streaming risk scan', hint: 'Full-file streaming totals and risk scans', path: '/scale', icon: Database },
+  { name: 'AI FinOps & Usage', aliases: 'ai usage cost budget tokens hugging face', hint: 'Model budget guardrails and run ledger', path: '/usage', icon: Wallet },
+  { name: 'Workspace Settings', aliases: 'settings preferences theme invitations account', hint: 'Appearance, team invites and shortcuts', path: '/settings', icon: Settings2 },
+  { name: 'Dataset Overview', aliases: 'data explorer columns schema missing profile', hint: 'Inspect column schema and completeness', path: '/data/explore', icon: Database },
+  { name: 'Governance & Approvals', aliases: 'governance policies agents permissions approvals rbac', hint: 'Human approvals, agents and tool policies', path: '/governance', icon: ShieldCheck },
+  { name: 'System Telemetry', aliases: 'system monitoring observability prometheus metrics slo', hint: 'Golden signals and Prometheus telemetry', path: '/observability', icon: Activity },
 ];
+
 export default function CommandPalette({
   open,
   onClose,
@@ -70,15 +58,47 @@ export default function CommandPalette({
   const [query, setQuery] = useState('');
   const input = useRef<HTMLInputElement>(null);
   const navigate = useNavigate();
+  const prefs = useUiPrefs();
+
   useEffect(() => {
     if (open) {
       setQuery('');
       window.setTimeout(() => input.current?.focus(), 0);
     }
   }, [open]);
+
   const q = query.trim().toLowerCase();
+  const quickActions = useMemo(
+    () =>
+      [
+        {
+          id: 'new-run',
+          name: 'Start a new investigation',
+          hint: 'Launch the guided investigation wizard',
+          keywords: 'new create start investigation workflow analysis',
+          icon: Plus,
+          run: () => {
+            onClose();
+            window.dispatchEvent(new Event('aeai:new-workflow'));
+          },
+        },
+        {
+          id: 'toggle-theme',
+          name: `Switch to ${prefs.theme === 'dark' ? 'light' : 'dark'} appearance`,
+          hint: 'Toggle workspace color theme',
+          keywords: 'theme dark light mode appearance',
+          icon: prefs.theme === 'dark' ? Sun : Moon,
+          run: () => {
+            updateUiPrefs({ theme: prefs.theme === 'dark' ? 'light' : 'dark' });
+            onClose();
+          },
+        },
+      ].filter((a) => (q ? `${a.name} ${a.hint} ${a.keywords}`.toLowerCase().includes(q) : true)),
+    [q, prefs.theme, onClose],
+  );
+
   const links = useMemo(
-    () => destinations.filter((x) => `${x.name} ${x.hint}`.toLowerCase().includes(q)),
+    () => destinations.filter((x) => `${x.name} ${x.aliases} ${x.hint}`.toLowerCase().includes(q)),
     [q],
   );
   const matches = useMemo(
@@ -114,7 +134,7 @@ export default function CommandPalette({
             }
           }}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder="Find pages, workflows, reports…"
+          placeholder="Find pages, workflows, risk cases, actions…"
           aria-label="Search pages and workflows"
         />
         <button type="button" aria-label="Close search" onClick={onClose}>
@@ -124,7 +144,7 @@ export default function CommandPalette({
       <div className="ux-command-results">
         {links.length > 0 && (
           <div className="ux-command-group">
-            <span>PAGES & TOOLS</span>
+            <span>PAGES & WORKBENCHES</span>
             {links.map((x) => {
               const Icon = x.icon;
               return (
@@ -140,9 +160,27 @@ export default function CommandPalette({
             })}
           </div>
         )}
+        {quickActions.length > 0 && (
+          <div className="ux-command-group">
+            <span>QUICK ACTIONS</span>
+            {quickActions.map((action) => {
+              const Icon = action.icon;
+              return (
+                <button type="button" key={action.id} onClick={action.run}>
+                  <Icon size={18} />
+                  <span>
+                    <strong>{action.name}</strong>
+                    <small>{action.hint}</small>
+                  </span>
+                  <ArrowUpRight size={15} />
+                </button>
+              );
+            })}
+          </div>
+        )}
         {matches.length > 0 && (
           <div className="ux-command-group">
-            <span>WORKFLOWS</span>
+            <span>RECENT INVESTIGATIONS</span>
             {matches.map((r) => (
               <button type="button" key={r.id} onClick={() => go(`/workflows/${encodeURIComponent(r.id)}`)}>
                 <Activity size={18} />
@@ -157,7 +195,7 @@ export default function CommandPalette({
             ))}
           </div>
         )}
-        {!links.length && !matches.length && (
+        {!links.length && !quickActions.length && !matches.length && (
           <div className="ux-command-empty">No matches. Try a different name or phrase.</div>
         )}
       </div>

@@ -13,6 +13,7 @@ import {
   FileSpreadsheet,
   FolderSearch,
   GitBranch,
+  GitCompareArrows,
   Layers,
   ListChecks,
   ScanSearch,
@@ -65,7 +66,15 @@ function AgentSteps({ nodes }: { nodes: GraphNode[] }) {
   );
 }
 
-function Preview({ run }: { run: Run }) {
+function Preview({
+  run,
+  compared,
+  onToggleCompare,
+}: {
+  run: Run;
+  compared?: boolean;
+  onToggleCompare?: (id: string) => void;
+}) {
   const active = ['running', 'queued', 'pending', 'waiting_for_approval'].includes(run.status);
   const options = { refetchInterval: active ? 4000 : (false as const), staleTime: 5000 };
   const graph = useQuery({
@@ -110,6 +119,17 @@ function Preview({ run }: { run: Run }) {
           <RunId id={run.id} />
         </div>
         <div>
+          {run.status === 'completed' && onToggleCompare && (
+            <button
+              type="button"
+              className={`btn btn-secondary ${compared ? 'is-active' : ''}`}
+              aria-pressed={!!compared}
+              onClick={() => onToggleCompare(run.id)}
+            >
+              <GitCompareArrows size={15} />
+              {compared ? 'Selected' : 'Compare'}
+            </button>
+          )}
           {run.status === 'completed' && generated?.some((f) => f.type === 'kpi_table') && (
             <Link className="btn btn-secondary" to={'/visualizations?run=' + encodeURIComponent(run.id)}>
               <ChartColumn size={15} />
@@ -134,7 +154,12 @@ function Preview({ run }: { run: Run }) {
 
 export default function RunTable({ runs }: { runs: Run[] }) {
   const [selected, setSelected] = useState<string | null>();
+  const [compareIds, setCompareIds] = useState<string[]>([]);
   const expanded = selected === null ? null : (runs.find((run) => run.id === selected)?.id ?? runs[0]?.id);
+  const toggleCompare = (id: string) =>
+    setCompareIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev.slice(-1), id],
+    );
   return (
     <div className="investigation-list">
       {runs.map((run) => {
@@ -179,10 +204,39 @@ export default function RunTable({ runs }: { runs: Run[] }) {
                 <ChevronDown size={18} />
               </button>
             </header>
-            {open && <Preview run={run} />}
+            {open && (
+              <Preview
+                run={run}
+                compared={compareIds.includes(run.id)}
+                onToggleCompare={toggleCompare}
+              />
+            )}
           </article>
         );
       })}
+      {compareIds.length === 2 && (
+        <div className="sota-compare-dock" role="region" aria-label="Compare selected runs">
+          <span style={{ fontSize: 13, fontWeight: 560 }}>
+            <GitCompareArrows size={16} style={{ verticalAlign: 'middle', marginRight: 7, color: 'var(--accent)' }} />
+            2 completed investigations selected for side-by-side diff
+          </span>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => setCompareIds([])}
+            >
+              Clear
+            </button>
+            <Link
+              className="btn btn-primary"
+              to={`/compare?left=${encodeURIComponent(compareIds[0])}&right=${encodeURIComponent(compareIds[1])}`}
+            >
+              Compare runs <ArrowRight size={14} />
+            </Link>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

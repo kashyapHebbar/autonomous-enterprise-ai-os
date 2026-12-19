@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from copy import deepcopy
 from dataclasses import dataclass, replace
+from threading import RLock
 from time import perf_counter
 from typing import Any
 from uuid import uuid4
@@ -67,12 +70,15 @@ class OrchestratorService:
         agents: Mapping[str, Agent],
         retry_policy: RetryPolicy | None = None,
         tool_permissions: ToolPermissionRegistry | None = None,
+        max_parallel_nodes: int = 4,
     ) -> None:
         self._repository = repository
         self._registry = registry
         self._agents = dict(agents)
         self._retry_policy = retry_policy or RetryPolicy()
         self._tool_permissions = tool_permissions or default_tool_permission_registry()
+        self._state_lock = RLock()
+        self._max_parallel_nodes = max(1, min(16, int(max_parallel_nodes)))
 
     def execute_run(self, run_id: str, graph: ExecutionGraph) -> OrchestrationResult:
         run = self._repository.get_run(run_id)
@@ -167,14 +173,33 @@ class OrchestratorService:
                     self._repository.save_checkpoint(run_id, state)
                     return self._result(run_id, RunStatus.FAILED, state)
 
-                for node in ready_nodes:
-                    outcome = self._execute_node(node, state)
+                if len(ready_nodes) == 1 or self._max_parallel_nodes == 1:
+                    for node in ready_nodes:
+                        outcome = self._execute_node(node, state)
+                        state = self._load_state(run_id)
+                        if outcome == GraphNodeStatus.WAITING_FOR_APPROVAL:
+                            self._repository.update_status(run_id, RunStatus.WAITING_FOR_APPROVAL)
+                            return self._result(run_id, RunStatus.WAITING_FOR_APPROVAL, state)
+                        if outcome == GraphNodeStatus.FAILED:
+                            break
+                else:
+                    workers = min(len(ready_nodes), self._max_parallel_nodes)
+                    snapshot = deepcopy(state)
+                    with ThreadPoolExecutor(max_workers=workers) as pool:
+                        futures = [
+                            pool.submit(
+                                copy_context().run,
+                                self._execute_node,
+                                node,
+                                deepcopy(snapshot),
+                            )
+                            for node in ready_nodes
+                        ]
+                        outcomes = [fut.result() for fut in futures]
                     state = self._load_state(run_id)
-                    if outcome == GraphNodeStatus.WAITING_FOR_APPROVAL:
+                    if GraphNodeStatus.WAITING_FOR_APPROVAL in outcomes:
                         self._repository.update_status(run_id, RunStatus.WAITING_FOR_APPROVAL)
                         return self._result(run_id, RunStatus.WAITING_FOR_APPROVAL, state)
-                    if outcome == GraphNodeStatus.FAILED:
-                        break
 
     def approve_node(
         self,
@@ -266,63 +291,70 @@ class OrchestratorService:
                 "node.attempt": node.retry_count + 1,
             },
         ) as span:
-            running = replace(
-                node,
-                status=GraphNodeStatus.RUNNING,
-                started_at=node.started_at or started,
-                updated_at=started,
-            )
-            self._repository.upsert_graph_node(running)
-            self._record_event(
-                run_id=node.run_id,
-                node_id=node.id,
-                event_type=AgentEventType.LOG,
-                payload={
-                    "agent": node.agent_type,
-                    "message": "Node execution started.",
-                    "attempt": node.retry_count + 1,
-                    "status": GraphNodeStatus.RUNNING.value,
-                    "timestamp": utc_now().isoformat(),
-                },
-            )
-            self._repository.save_checkpoint(
-                node.run_id,
-                self._refresh_state_from_nodes(node.run_id, state),
-            )
+            with self._state_lock:
+                latest = self._load_state(node.run_id)
+                running = replace(
+                    node,
+                    status=GraphNodeStatus.RUNNING,
+                    started_at=node.started_at or started,
+                    updated_at=started,
+                )
+                self._repository.upsert_graph_node(running)
+                self._record_event(
+                    run_id=node.run_id,
+                    node_id=node.id,
+                    event_type=AgentEventType.LOG,
+                    payload={
+                        "agent": node.agent_type,
+                        "message": "Node execution started.",
+                        "attempt": node.retry_count + 1,
+                        "status": GraphNodeStatus.RUNNING.value,
+                        "timestamp": utc_now().isoformat(),
+                    },
+                )
+                self._repository.save_checkpoint(
+                    node.run_id,
+                    self._refresh_state_from_nodes(node.run_id, latest),
+                )
+                security_output = self._authorize_node_tools(running, latest)
+                if security_output is not None:
+                    for event in security_output.events:
+                        self._record_event(
+                            run_id=node.run_id,
+                            node_id=node.id,
+                            event_type=str(event.get("event_type", AgentEventType.LOG)),
+                            payload={
+                                key: value for key, value in event.items() if key != "event_type"
+                            },
+                        )
+                    if security_output.status == "waiting_for_approval":
+                        outcome = self._pause_for_approval(running, latest, security_output)
+                    else:
+                        outcome = self._fail_node(running, latest, security_output)
+                    _set_node_span_result(span, outcome, started_at_monotonic)
+                    return outcome
+                agent_state = deepcopy(latest)
 
-            security_output = self._authorize_node_tools(running, state)
-            if security_output is not None:
-                for event in security_output.events:
+            output = self._call_agent(running, agent_state)
+
+            with self._state_lock:
+                merged_state = self._load_state(node.run_id)
+                for event in output.events:
                     self._record_event(
                         run_id=node.run_id,
                         node_id=node.id,
                         event_type=str(event.get("event_type", AgentEventType.LOG)),
                         payload={key: value for key, value in event.items() if key != "event_type"},
                     )
-                if security_output.status == "waiting_for_approval":
-                    outcome = self._pause_for_approval(running, state, security_output)
+
+                if output.status == "succeeded":
+                    outcome = self._complete_node(running, merged_state, output)
+                elif output.status == "waiting_for_approval":
+                    outcome = self._pause_for_approval(running, merged_state, output)
                 else:
-                    outcome = self._fail_node(running, state, security_output)
+                    outcome = self._fail_node(running, merged_state, output)
                 _set_node_span_result(span, outcome, started_at_monotonic)
                 return outcome
-
-            output = self._call_agent(running, state)
-            for event in output.events:
-                self._record_event(
-                    run_id=node.run_id,
-                    node_id=node.id,
-                    event_type=str(event.get("event_type", AgentEventType.LOG)),
-                    payload={key: value for key, value in event.items() if key != "event_type"},
-                )
-
-            if output.status == "succeeded":
-                outcome = self._complete_node(running, state, output)
-            elif output.status == "waiting_for_approval":
-                outcome = self._pause_for_approval(running, state, output)
-            else:
-                outcome = self._fail_node(running, state, output)
-            _set_node_span_result(span, outcome, started_at_monotonic)
-            return outcome
 
     def _call_agent(self, node: GraphNodeRecord, state: LangGraphRunState) -> AgentOutput:
         agent = self._agents[node.agent_type]

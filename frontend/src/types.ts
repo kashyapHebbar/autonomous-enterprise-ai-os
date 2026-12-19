@@ -19,17 +19,161 @@ export interface AgentEvent { id: string; run_id: string; node_id: string; event
 export interface Evaluation { id: string; run_id: string; target_artifact_id: string | null; score: number; passed: boolean; checks: Array<{ name?: string; passed?: boolean; score?: number; [key: string]: unknown }>; created_at: string }
 export interface AuditEvent { id: string; action: string; actor: Record<string, unknown>; target: Record<string, unknown>; timestamp: string }
 export interface DataSource { id: string; name: string; source_type: string; connector_id: string; dataset_uri: string; owner: string; latest_validation: {status: string; message: string} | null; metadata: Record<string, unknown> }
-export interface Connector { id: string; name: string; provider: string; kind: string; capabilities: string[]; status: string }
-export interface Investigation { id: string; run_id: string; run_task: string; anomaly_id: string; status: string; assignee: string | null; supplier: string; category: string; amount: number; currency: string; risk_score: number; severity: string; confidence: number; reason: string; signals: Array<Record<string, unknown>>; recommended_action: string; updated_at: string }
+export interface ConnectorConfigField {
+  name?: string;
+  key?: string;
+  label?: string;
+  description?: string;
+  required?: boolean;
+  placeholder?: string;
+  type?: string;
+  [key: string]: unknown;
+}
+export interface Connector {
+  id: string;
+  name: string;
+  provider: string;
+  kind: string;
+  credential_profile_id?: string | null;
+  capabilities: string[];
+  configuration_fields?: ConnectorConfigField[];
+  credential_required?: boolean;
+  auth_methods?: string[];
+  status: string;
+  metadata?: Record<string, unknown>;
+}
+export interface CredentialProfile {
+  id: string;
+  provider: string;
+  credential_type: string;
+  description: string;
+  configured: boolean;
+  configured_env_keys: string[];
+  missing_env_keys: string[];
+  secret_env_keys: string[];
+}
+export interface ConnectorInstallation {
+  id: string;
+  connector_id: string;
+  name: string;
+  organization_id: string;
+  workspace_id: string | null;
+  credential_reference: string | null;
+  configuration: Record<string, string>;
+  status: string;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+}
+export interface ConnectorHealth {
+  connector_id: string;
+  status: string;
+  message: string;
+  checked_at: string;
+  details: Record<string, unknown>;
+}
+export interface ConnectorAsset {
+  id: string;
+  name: string;
+  kind: string;
+  path: string;
+  can_browse: boolean;
+  can_preview: boolean;
+  can_select: boolean;
+  metadata: Record<string, unknown>;
+}
+export interface ConnectorBrowse {
+  installation_id: string;
+  connector_id: string;
+  path: string;
+  assets: ConnectorAsset[];
+}
+export interface ConnectorPreview {
+  installation_id: string;
+  connector_id: string;
+  asset_id: string;
+  asset_name: string;
+  columns: Array<{ name?: string; type?: string; [key: string]: unknown }>;
+  rows: Array<Record<string, unknown>>;
+  truncated: boolean;
+}
+export interface InvestigationSignal {
+  code?: string;
+  label?: string;
+  name?: string;
+  weight?: number;
+  evidence?: string;
+  [key: string]: unknown;
+}
+export interface InvestigationHistoryItem {
+  status: string;
+  assignee: string | null;
+  comment: string | null;
+  disposition_reason: string | null;
+  actor: Record<string, unknown>;
+  created_at: string;
+}
+export interface Investigation {
+  id: string;
+  run_id: string;
+  run_task: string;
+  anomaly_id: string;
+  status: string;
+  assignee: string | null;
+  supplier: string;
+  category: string;
+  amount: number;
+  currency: string;
+  risk_score: number;
+  severity: string;
+  confidence: number;
+  reason: string;
+  signals: InvestigationSignal[];
+  recommended_action: string;
+  row_number?: number | null;
+  created_at?: string;
+  updated_at: string;
+  history?: InvestigationHistoryItem[];
+}
 export interface InvestigationSummary { total: number; new: number; investigating: number; confirmed: number; dismissed: number; resolved: number; critical: number; high: number; risk_exposure: number; risk_exposure_by_currency: Record<string, number> }
 export interface AgentRegistration { agent_type: string; description: string; risk_profile: string; capabilities: string[]; status: string }
 export interface PolicyRegistry { permissions: Array<Record<string, unknown>>; rules: Array<Record<string, unknown>>; summary: Record<string, number> }
 export interface UserSession { user_id: string; name: string | null; roles: string[]; organization_id: string; workspace_ids: string[]; active_workspace_id: string; permissions: string[] }
+export interface SpendForecastPoint {
+  month: string;
+  predicted_spend: number;
+  lower_bound: number;
+  upper_bound: number;
+}
+export interface SpendForecast {
+  status?: string;
+  method?: string;
+  observed_months?: number;
+  trend_per_month?: number;
+  direction?: string;
+  confidence?: number;
+  forecast?: SpendForecastPoint[];
+  limitations?: string;
+}
+export interface SupplierRiskProfile {
+  supplier: string;
+  risk_score: number;
+  risk_level: 'high' | 'medium' | 'low' | string;
+  spend: number;
+  spend_share: number;
+  anomaly_count: number;
+  anomaly_exposure: number;
+  risk_factors: string[];
+}
 export type Analysis = {
   analysis_type?: string; kpis?: Record<string, number | null>; insights?: string[];
   spend_trend?: Array<{month: string; spend: number}>;
-  spend_by_supplier?: Array<{supplier: string; spend: number}>;
-  spend_by_category?: Array<{category: string; spend: number}>;
+  spend_by_supplier?: Array<{supplier: string; spend: number; share?: number}>;
+  spend_by_category?: Array<{category: string; spend: number; share?: number}>;
+  spend_forecast?: SpendForecast;
+  supplier_risk_profiles?: SupplierRiskProfile[];
+  savings_opportunities?: Array<{description?: string; category?: string; supplier?: string; estimated_savings?: number; [key: string]: unknown}>;
+  missing_data_risks?: Array<{column?: string; role?: string; missing_count?: number; missing_share?: number; severity?: string; [key: string]: unknown}>;
   time_series?: Array<{period: string; value: number; measure: string}>;
   measure_summaries?: Array<{column: string; sum: number | null; mean: number | null}>;
   dataset?: Record<string, unknown>;
@@ -116,10 +260,21 @@ export interface OperationsJob {
   error_summary:string|null;
 }
 export interface OperationsStatus {
-  workflow_worker: {online:boolean;active:boolean;last_seen:string|null;mode:'inline'|'managed'};
+  workflow_worker: {online:boolean;active:boolean;last_seen:string|null;mode:'inline'|'managed';concurrency?:number;active_jobs?:number};
   queue: {waiting_for_approval?:number;dismissed?:number;queued:number;running:number;failed:number;dead_letter:number;completed:number};
   guidance:string; jobs:OperationsJob[]; execution_mode:string;
   repository:string; actions:{retry_dead_letter:boolean;arbitrary_shell:boolean};
+}
+export interface UsageRunItem {
+  run_id: string; task: string; updated_at: string;
+  model_calls: number; model_calls_completed: number; model_calls_blocked: number;
+  estimated_input_units: number; estimated_output_units: number; estimated_cost_usd: number;
+}
+export interface UsageSummaryResponse {
+  runs_sampled: number; zero_llm_runs: number;
+  totals: {calls: number; completed: number; blocked: number; failed: number; input_tokens: number; output_tokens: number; estimated_cost_usd: number};
+  ledger: {booked_usd: number; monthly_budget_usd: number; month: string | null};
+  runs: UsageRunItem[];
 }
 
 // Upgrade 13: backend-measured execution metrics and independent evidence checks.

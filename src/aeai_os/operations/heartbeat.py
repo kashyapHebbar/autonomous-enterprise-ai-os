@@ -17,15 +17,25 @@ def path_for_heartbeat() -> Path:
     return Path(os.getenv("AEAI_WORKFLOW_HEARTBEAT_PATH", "artifacts/aeai-workflow-heartbeat.json"))
 
 
-def write_heartbeat(*, worker_id: str, active: bool, path: Path | None = None) -> None:
+def write_heartbeat(
+    *,
+    worker_id: str,
+    active: bool,
+    path: Path | None = None,
+    concurrency: int = 1,
+    active_jobs: int | None = None,
+) -> None:
     destination = path or path_for_heartbeat()
     destination.parent.mkdir(parents=True, exist_ok=True)
     if destination.is_symlink():
         raise ValueError("Heartbeat target must not be a symlink")
+    running_jobs = active_jobs if active_jobs is not None else (1 if active else 0)
     data = {
         "worker_id": worker_id,
         "last_seen": datetime.now(UTC).isoformat(),
-        "active": active,
+        "active": bool(active or running_jobs > 0),
+        "concurrency": max(1, int(concurrency)),
+        "active_jobs": max(0, int(running_jobs)),
     }
     temp_name = None
     try:
@@ -59,6 +69,8 @@ def read_heartbeat(*, path: Path | None = None, timeout_seconds: int = 20) -> di
             "online": online,
             "active": bool(data.get("active")) if online else False,
             "last_seen": data["last_seen"],
+            "concurrency": int(data.get("concurrency", 1)),
+            "active_jobs": int(data.get("active_jobs", 0)) if online else 0,
         }
     except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError):
         return missing

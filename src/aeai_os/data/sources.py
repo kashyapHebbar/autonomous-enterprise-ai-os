@@ -249,9 +249,10 @@ class DataSourceRegistry:
         organization_id: str = "local-org",
         workspace_id: str = "default",
     ) -> DataSourceRecord:
+        normalized_id = _normalize_id(data_source_id)
         with self._lock:
             try:
-                return self._sources[_source_key(data_source_id, organization_id, workspace_id)]
+                return self._sources[_source_key(normalized_id, organization_id, workspace_id)]
             except KeyError as exc:
                 raise DataSourceNotFoundError(f"Data source not found: {data_source_id}") from exc
 
@@ -264,7 +265,7 @@ class DataSourceRegistry:
         with self._lock:
             source = self.get(data_source_id, organization_id, workspace_id)
             validation = self.validate_record(source)
-            self._sources[_source_key(data_source_id, organization_id, workspace_id)] = replace(
+            self._sources[_source_key(source.id, organization_id, workspace_id)] = replace(
                 source,
                 latest_validation=validation,
                 updated_at=_now(),
@@ -284,7 +285,7 @@ class DataSourceRegistry:
             raise DataSourceValidationError(validation)
         with self._lock:
             updated = replace(source, latest_validation=validation, updated_at=_now())
-            self._sources[_source_key(data_source_id, organization_id, workspace_id)] = updated
+            self._sources[_source_key(source.id, organization_id, workspace_id)] = updated
             return updated
 
     def validate_record(

@@ -3,10 +3,11 @@ from __future__ import annotations
 from copy import deepcopy
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from threading import Lock
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import Engine, create_engine, delete, select
+from sqlalchemy import Engine, create_engine, delete, event, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from aeai_os.observability.langsmith_tracking import (
@@ -62,6 +63,7 @@ class SQLAlchemyRunRepository:
 
     def __init__(self, session_factory: sessionmaker[Session]) -> None:
         self._session_factory = session_factory
+        self._claim_lock = Lock()
 
     @classmethod
     def from_engine(
@@ -81,7 +83,30 @@ class SQLAlchemyRunRepository:
         *,
         create_schema: bool = False,
     ) -> SQLAlchemyRunRepository:
-        return cls.from_engine(create_engine(database_url), create_schema=create_schema)
+        is_sqlite = database_url.strip().lower().startswith("sqlite")
+        engine = (
+            create_engine(
+                database_url,
+                connect_args={"check_same_thread": False, "timeout": 30},
+            )
+            if is_sqlite
+            else create_engine(database_url, pool_pre_ping=True)
+        )
+        if is_sqlite:
+
+            @event.listens_for(engine, "connect")
+            def _configure_sqlite_concurrency(
+                dbapi_connection: Any, _connection_record: Any
+            ) -> None:
+                cursor = dbapi_connection.cursor()
+                try:
+                    cursor.execute("PRAGMA journal_mode=WAL")
+                    cursor.execute("PRAGMA busy_timeout=30000")
+                    cursor.execute("PRAGMA synchronous=NORMAL")
+                finally:
+                    cursor.close()
+
+        return cls.from_engine(engine, create_schema=create_schema)
 
     def create_run(
         self,
@@ -241,32 +266,51 @@ class SQLAlchemyRunRepository:
         stale_after_seconds: int | None = None,
     ) -> WorkflowJobRecord | None:
         normalized_workflow = workflow_name.strip() if workflow_name else None
-        if stale_after_seconds is not None:
-            self.recover_timed_out_workflow_jobs(
-                timeout_seconds=stale_after_seconds,
-                workflow_name=normalized_workflow,
-            )
-        with self._session_factory() as session:
-            query = select(WorkflowJobModel).where(
-                WorkflowJobModel.status == WorkflowJobStatus.QUEUED.value
-            )
-            if normalized_workflow is not None:
-                query = query.where(WorkflowJobModel.workflow_name == normalized_workflow)
-            model = session.scalars(
-                query.order_by(WorkflowJobModel.created_at).with_for_update(skip_locked=True)
-            ).first()
-            if model is None:
-                return None
+        with self._claim_lock:
+            if stale_after_seconds is not None:
+                self.recover_timed_out_workflow_jobs(
+                    timeout_seconds=stale_after_seconds,
+                    workflow_name=normalized_workflow,
+                )
+            for _ in range(8):
+                with self._session_factory() as session:
+                    query = select(WorkflowJobModel).where(
+                        WorkflowJobModel.status == WorkflowJobStatus.QUEUED.value
+                    )
+                    if normalized_workflow is not None:
+                        query = query.where(WorkflowJobModel.workflow_name == normalized_workflow)
+                    candidate = session.scalars(
+                        query.order_by(WorkflowJobModel.created_at).with_for_update(
+                            skip_locked=True
+                        )
+                    ).first()
+                    if candidate is None:
+                        return None
 
-            now = utc_now()
-            model.status = WorkflowJobStatus.RUNNING.value
-            model.worker_id = worker_id
-            model.attempt_count += 1
-            model.started_at = model.started_at or now
-            model.heartbeat_at = now
-            model.updated_at = now
-            session.commit()
-            return _workflow_job_from_model(model)
+                    now = utc_now()
+                    started = candidate.started_at or now
+                    claimed = session.execute(
+                        update(WorkflowJobModel)
+                        .where(
+                            WorkflowJobModel.id == candidate.id,
+                            WorkflowJobModel.status == WorkflowJobStatus.QUEUED.value,
+                        )
+                        .values(
+                            status=WorkflowJobStatus.RUNNING.value,
+                            worker_id=worker_id,
+                            attempt_count=WorkflowJobModel.attempt_count + 1,
+                            started_at=started,
+                            heartbeat_at=now,
+                            updated_at=now,
+                        )
+                    )
+                    if claimed.rowcount != 1:
+                        session.rollback()
+                        continue
+                    session.commit()
+                    session.refresh(candidate)
+                    return _workflow_job_from_model(candidate)
+            return None
 
     def claim_workflow_job(
         self,

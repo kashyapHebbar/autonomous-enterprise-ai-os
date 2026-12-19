@@ -1,6 +1,6 @@
 import type { RiskScreeningJob } from './risk-types';
 import type { ScalableSummary } from './scaling-types';
-import type { AgentEvent, AgentRegistration, Analysis, Artifact, Connector, DataSource, Evaluation, GraphNode, Investigation, InvestigationSummary, PolicyRegistry, Run, RunDetail, RunQuestion, AnalystCalculation, UserSession, WorkflowJob, IntelligenceOverview, WorkspaceHealth, VisualizationCube, Monitor, MonitorAlert, MonitoringSummary, MonitorExecution, OperationsStatus, PerformanceSummary, RunVerification } from './types';
+import type { AgentEvent, AgentRegistration, Analysis, Artifact, Connector, ConnectorBrowse, ConnectorHealth, ConnectorInstallation, ConnectorPreview, CredentialProfile, DataSource, Evaluation, GraphNode, Investigation, InvestigationSummary, PolicyRegistry, Run, RunDetail, RunQuestion, AnalystCalculation, UserSession, WorkflowJob, IntelligenceOverview, WorkspaceHealth, VisualizationCube, Monitor, MonitorAlert, MonitoringSummary, MonitorExecution, OperationsStatus, PerformanceSummary, RunVerification, UsageSummaryResponse } from './types';
 
 export class ApiError extends Error { constructor(message: string, readonly status: number) { super(message); this.name = 'ApiError'; } }
 function humanError(detail: unknown): string {
@@ -40,6 +40,7 @@ export const api = {
   cloudProviders:()=>request<Array<{scheme:string;name:string;roots:string[];installed:boolean}>>('/data-sources/cloud/providers'),
   health: () => request<{status:string; environment:string; components:Array<{name:string;status:string;backend?:string;mode?:string;count?:number}>}>('/health'),
   operations: () => request<OperationsStatus>('/operations/status'),
+  usageSummary: () => request<UsageSummaryResponse>('/operations/usage-summary'),
   performanceSummary: () => request<PerformanceSummary>('/performance/summary'),
   scalableSummary: (runId:string) => request<ScalableSummary>(`/scaling/runs/${enc(runId)}/financial-overview`),
   computeScalableSummary: (runId:string) => request<ScalableSummary>(`/scaling/runs/${enc(runId)}/financial-overview`, {method:'POST'}),
@@ -48,6 +49,7 @@ export const api = {
   riskScanAction: (runId:string,scanId:string,action:'cancel'|'resume') => request<RiskScreeningJob>(`/scaling/runs/${enc(runId)}/risk-scan/${enc(scanId)}/${action}`,{method:'POST'}),
   runVerification: (runId: string) => request<RunVerification>(`/performance/runs/${enc(runId)}/verification`),
   retryDeadLetter: (runId:string, jobId:string, reason:string) => request<WorkflowJob>(`/runs/${enc(runId)}/workflow-jobs/${enc(jobId)}/retry`,json({reason})),
+  dismissDeadLetter: (runId:string, jobId:string, reason:string) => request<WorkflowJob>(`/runs/${enc(runId)}/workflow-jobs/${enc(jobId)}/dismiss`,json({reason})),
   me: () => request<UserSession>('/auth/me'),
   runs: () => request<Run[]>('/runs'),
   run: (id: string) => request<RunDetail>(`/runs/${enc(id)}`),
@@ -72,12 +74,20 @@ export const api = {
   registerDataSource: (payload: {id: string; name: string; source_type: string; dataset_uri: string; owner: string}) => request<DataSource>('/data-sources', json(payload)),
   validateDataSource: (id: string) => request<{status: string; message: string}>(`/data-sources/${enc(id)}/validate`, {method: 'POST'}),
   connectors: () => request<Connector[]>('/connectors'),
+  credentialProfiles: () => request<CredentialProfile[]>('/connectors/credential-profiles'),
+  connectorHealth: (id: string) => request<ConnectorHealth>(`/connectors/${enc(id)}/health`),
+  connectorInstallations: () => request<ConnectorInstallation[]>('/connectors/installations'),
+  createConnectorInstallation: (payload: {connector_id: string; name: string; credential_reference?: string; configuration: Record<string, string>}) => request<ConnectorInstallation>('/connectors/installations', json(payload)),
+  testConnectorInstallation: (id: string, probe = true) => request<ConnectorHealth>(`/connectors/installations/${enc(id)}/test?probe=${probe ? 'true' : 'false'}`, {method: 'POST'}),
+  browseConnectorInstallation: (id: string, path = '') => request<ConnectorBrowse>(`/connectors/installations/${enc(id)}/browse${path ? `?path=${enc(path)}` : ''}`),
+  previewConnectorAsset: (id: string, assetId: string, limit = 25) => request<ConnectorPreview>(`/connectors/installations/${enc(id)}/preview`, json({asset_id: assetId, limit})),
+  publishConnectorAsset: (id: string, payload: {asset_id: string; data_source_id: string; name: string; owner: string; metadata?: Record<string, unknown>}) => request<DataSource>(`/connectors/installations/${enc(id)}/sources`, json(payload)),
   investigations: () => request<Investigation[]>('/investigations'),
   intelligenceOverview: () => request<IntelligenceOverview>('/investigations/intelligence-overview'),
   visualizationCube: (runId: string) => request<VisualizationCube>(`/runs/${enc(runId)}/visualization-cube`),
   workspaceHealth: () => request<WorkspaceHealth>('/investigations/workspace-health'),
   investigationSummary: () => request<InvestigationSummary>('/investigations/summary'),
-  updateInvestigation: (runId: string, anomalyId: string, payload: {status: string; comment?: string; assignee?: string}) => request<Investigation>(`/investigations/${enc(runId)}/${enc(anomalyId)}`, {method: 'PATCH', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload)}),
+  updateInvestigation: (runId: string, anomalyId: string, payload: {status?: string; comment?: string; assignee?: string; disposition_reason?: string}) => request<Investigation>(`/investigations/${enc(runId)}/${enc(anomalyId)}`, {method: 'PATCH', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload)}),
   agents: () => request<AgentRegistration[]>('/admin/agents'),
   policies: () => request<PolicyRegistry>('/admin/policies'),
   monitoringSummary: () => request<MonitoringSummary>('/monitoring/summary'),

@@ -35,24 +35,24 @@ import { updateUiPrefs, useUiPrefs } from '../lib/uiPreferences';
 const mainLinks = [
   { path: '/', title: 'Overview', icon: LayoutDashboard },
   { path: '/workflows', title: 'Investigations', icon: Activity },
-  { path: '/data', title: 'Data Sources', icon: Database },
-  { path: '/artifacts', title: 'Results Library', icon: FileStack },
-  { path: '/intelligence', title: 'AI Insights', icon: Sparkles },
+  { path: '/data', title: 'Data & Connectors', icon: Database },
+  { path: '/artifacts', title: 'Deliverables Vault', icon: FileStack },
+  { path: '/intelligence', title: 'Executive Insights', icon: Sparkles },
   { path: '/visualizations', title: 'Visualization Studio', icon: ChartNoAxesCombined },
-  { path: '/analyst', title: 'AI Analyst', icon: MessageCircle },
-  { path: '/compare', title: 'Compare Analyses', icon: GitCompareArrows },
+  { path: '/analyst', title: 'AI Analyst Copilot', icon: MessageCircle },
+  { path: '/compare', title: 'Compare Runs', icon: GitCompareArrows },
 ];
 const platformLinks = [
-  { path: '/monitoring', title: 'Intelligence Monitoring', icon: RadioTower },
-  { path: '/operations', title: 'Operations Center', icon: ServerCog },
-  { path: '/scale', title: 'Big Data Explorer', icon: Database },
-  { path: '/investigations', title: 'Review Cases', icon: ShieldCheck },
-  { path: '/usage', title: 'AI Usage', icon: Wallet },
-  { path: '/settings', title: 'Settings', icon: Settings2 },
+  { path: '/investigations', title: 'Risk Case Triage', icon: ShieldCheck },
+  { path: '/monitoring', title: 'Scheduled Watchtower', icon: RadioTower },
+  { path: '/operations', title: 'Runtime & Queues', icon: ServerCog },
+  { path: '/scale', title: 'Streaming Scale Lab', icon: Database },
+  { path: '/usage', title: 'AI FinOps & Usage', icon: Wallet },
+  { path: '/settings', title: 'Workspace Settings', icon: Settings2 },
 ];
 const advancedLinks = [
-  { path: '/governance', title: 'Governance', icon: ShieldCheck },
-  { path: '/observability', title: 'System Monitoring', icon: Activity },
+  { path: '/governance', title: 'Governance & Approvals', icon: ShieldCheck },
+  { path: '/observability', title: 'System Telemetry', icon: Activity },
 ];
 const allLinks = [...mainLinks, ...platformLinks, ...advancedLinks];
 export default function Layout() {
@@ -82,6 +82,18 @@ export default function Layout() {
     refetchInterval: 30000,
   });
   const { data: runs = [] } = useQuery({ queryKey: ['runs'], queryFn: api.runs, refetchInterval: 7000 });
+  const { data: caseSummary } = useQuery({
+    queryKey: ['investigations-summary'],
+    queryFn: api.investigationSummary,
+    refetchInterval: 20000,
+    retry: false,
+  });
+  const { data: monitorSummary } = useQuery({
+    queryKey: ['monitoring-summary'],
+    queryFn: api.monitoringSummary,
+    refetchInterval: 25000,
+    retry: false,
+  });
   useEffect(() => {
     document.documentElement.dataset.theme = prefs.theme;
     document.documentElement.dataset.density = prefs.density;
@@ -133,23 +145,30 @@ export default function Layout() {
   const breadcrumb =
     allLinks.find((x) => x.path === location.pathname)?.title ||
     (location.pathname.startsWith('/workflows/') ? 'Analysis results' : 'Data Explorer');
+  function badgeFor(path: string): number {
+    if (path === '/workflows') return attention.length;
+    if (path === '/investigations') return caseSummary?.new ?? 0;
+    if (path === '/monitoring') return monitorSummary?.open_alerts ?? 0;
+    return 0;
+  }
   function navLinks(items: typeof mainLinks) {
-    return items.map((item) => (
-      <NavLink
-        key={item.path}
-        to={item.path}
-        end={item.path === '/'}
-        title={item.title}
-        aria-label={item.title}
-        className={({ isActive }) => `nav-link ${isActive ? 'nav-active' : ''}`}
-      >
-        <item.icon size={18} strokeWidth={1.8} />
-        <span className="nav-label">{item.title}</span>
-        {item.path === '/workflows' && attention.length > 0 && (
-          <span className="nav-count">{attention.length}</span>
-        )}
-      </NavLink>
-    ));
+    return items.map((item) => {
+      const badge = badgeFor(item.path);
+      return (
+        <NavLink
+          key={item.path}
+          to={item.path}
+          end={item.path === '/'}
+          title={item.title}
+          aria-label={item.title}
+          className={({ isActive }) => `nav-link ${isActive ? 'nav-active' : ''}`}
+        >
+          <item.icon size={18} strokeWidth={1.8} />
+          <span className="nav-label">{item.title}</span>
+          {badge > 0 && <span className="nav-count">{badge}</span>}
+        </NavLink>
+      );
+    });
   }
   return (
     <div className={`app-layout ux-app ${collapsed ? 'sidebar-collapsed' : ''}`}>
@@ -181,12 +200,12 @@ export default function Layout() {
             {navLinks(mainLinks.slice(4))}
           </div>
           <div className="nav-section">
-            <div className="nav-heading">PLATFORM</div>
+            <div className="nav-heading">RISK & OPS</div>
             {navLinks(platformLinks)}
           </div>
           {prefs.advanced && (
             <div className="nav-section">
-              <div className="nav-heading">ADVANCED</div>
+              <div className="nav-heading">GOVERNANCE & SRE</div>
               {navLinks(advancedLinks)}
             </div>
           )}
@@ -262,7 +281,7 @@ export default function Layout() {
               <span>Search workspace</span>
               <kbd>⌘ K</kbd>
             </button>
-            <Link to="/operations" title="View worker and queue status" className="backend-state">
+            <Link to="/operations" title="Operations Center — view worker and queue status" className="backend-state">
               <span className={`live-dot ${health?.status === 'ok' && !offline ? '' : 'live-muted'}`} />
               {offline
                 ? 'Offline'

@@ -151,13 +151,14 @@ export default function Home() {
     { title: 'Compare analyses', path: '/compare', icon: BarChart3, tone: 'blue' },
     { title: 'Track AI usage', path: '/usage', icon: Wallet, tone: 'gold' },
   ];
-  const [extra, setExtra] = useState<Record<string, boolean>>({});
+  const [activeTool, setActiveTool] = useState<string | null>(null);
   const tools = [
     { name: 'All findings', Icon: Layers3, Component: IntelligenceOverview },
     { name: 'Monitoring & alerts', Icon: RadioTower, Component: MonitoringSnapshot },
     { name: 'Performance', Icon: Gauge, Component: IntelligencePerformance },
     { name: 'Custom investigation', Icon: SlidersHorizontal, Component: Composer },
   ];
+  const SelectedTool = tools.find((t) => t.name === activeTool)?.Component;
   return (
     <div className="page overview">
       <InvestigationPrompt />
@@ -223,9 +224,12 @@ export default function Home() {
       </div>
       {runs.length > 0 && <ActivityReport runs={runs} />}
       <OperationsBanner />
-      <section className="overview-tools">
-        <header>
-          <h2>Workspace tools</h2>
+      <section className="sota-card" aria-label="Workspace dock">
+        <div className="sota-card-head">
+          <div>
+            <h2>Workspace dock</h2>
+            <p>Open cross-run findings, live watchtower alerts, verification metrics, or custom setup</p>
+          </div>
           <button
             type="button"
             className="text-action"
@@ -234,25 +238,44 @@ export default function Home() {
             <Plus size={15} />
             New investigation
           </button>
-        </header>
-        {tools.map(({ name, Icon, Component }) => (
-          <div className="tool-section" key={name}>
-            <button
-              type="button"
-              aria-expanded={!!extra[name]}
-              onClick={() => setExtra((old) => ({ ...old, [name]: !old[name] }))}
-            >
-              <Icon size={17} />
-              {name}
-              <ChevronDown size={17} />
-            </button>
-            {(extra[name] || (name === 'Custom investigation' && name in extra)) && (
-              <div hidden={!extra[name]} className="tool-body">
-                <Component />
-              </div>
-            )}
+        </div>
+        <div className="sota-card-body" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <div className="sota-tabs" role="tablist" aria-label="Workspace tools">
+            {tools.map(({ name, Icon }) => {
+              const selected = activeTool === name;
+              return (
+                <button
+                  key={name}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  className={`sota-tab ${selected ? 'is-active' : ''}`}
+                  onClick={() => setActiveTool((prev) => (prev === name ? null : name))}
+                >
+                  <Icon size={15} />
+                  {name}
+                  <ChevronDown
+                    size={14}
+                    style={{
+                      transform: selected ? 'rotate(180deg)' : 'none',
+                      transition: 'transform 0.16s',
+                    }}
+                  />
+                </button>
+              );
+            })}
           </div>
-        ))}
+          {SelectedTool ? (
+            <div className="tool-body">
+              <SelectedTool />
+            </div>
+          ) : (
+            <p style={{ margin: 0, fontSize: 13, color: 'var(--text-muted)' }}>
+              Select a workspace tool tab above to inspect cross-run findings, active schedules, or launch
+              a custom dataset recipe without leaving Overview.
+            </p>
+          )}
+        </div>
       </section>
     </div>
   );

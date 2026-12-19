@@ -17,3 +17,4 @@ import './interactions.css';
 import './overview.css';
 import './investigations.css';
 import './accounts.css';
+import './sota.css';
