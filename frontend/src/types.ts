@@ -290,3 +290,58 @@ export interface PerformanceSummary {
   recent_verifications: Array<{run_id:string;task:string;status:string;rows_scanned?:number;checks_passed?:number;checks_total?:number}>;
   description: string;
 }
+
+
+// Phase 1: Governed DuckDB & Text-to-SQL Analytical Studio.
+export interface SqlAnalystCalculation {
+  id: string;
+  mode: 'nl_to_sql' | 'direct_sql';
+  question: string;
+  sql: string;
+  rationale: string;
+  answer: string;
+  chart_kind: 'bar' | 'line' | 'area' | 'table';
+  chart_title: string;
+  columns: string[];
+  rows: Array<Record<string, unknown>>;
+  points: Array<{ label: string; value: number }>;
+  row_count_returned: number;
+  dataset_row_count: number;
+  execution_ms: number;
+  engine: string;
+  limitations: string[];
+  model: string | null;
+  estimated_cost_usd: number;
+  model_calls: number;
+  created_at: string;
+}
+
+
+// Phase 2: Multi-provider LLM router & SSE streaming status.
+export interface LlmProviderInfo {
+  id: string;
+  name: string;
+  vendor: string;
+  configured: boolean;
+  default_model: string;
+  models: string[];
+  env_keys: string[];
+  supports_streaming: boolean;
+  supports_json_schema: boolean;
+  local_vpc: boolean;
+  description: string;
+}
+export interface LlmProvidersStatusResponse {
+  llm_enabled: boolean;
+  active_provider: string;
+  active_model: string;
+  fallback_provider: string | null;
+  fallback_model: string | null;
+  max_retries: number;
+  providers: LlmProviderInfo[];
+}
+export type SseStreamPacket<T> =
+  | { type: 'stage'; stage: string; message: string }
+  | { type: 'delta'; text: string }
+  | { type: 'complete'; record: T }
+  | { type: 'error'; detail: string };

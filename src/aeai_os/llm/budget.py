@@ -313,3 +313,18 @@ def llm_usage_scope(run_id: str, policy: BudgetPolicy) -> Iterator[UsageTracker]
         yield tracker
     finally:
         _CURRENT.reset(token)
+
+
+def iter_with_usage_tracker(
+    inner_iter: Iterator[Any], tracker: UsageTracker
+) -> Iterator[Any]:
+    """Safely step a streaming LLM iterator across Starlette threadpool `yield` hops."""
+    while True:
+        token = _CURRENT.set(tracker)
+        try:
+            item = next(inner_iter)
+        except StopIteration:
+            return
+        finally:
+            _CURRENT.reset(token)
+        yield item

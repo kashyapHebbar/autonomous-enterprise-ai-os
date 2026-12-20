@@ -23,6 +23,9 @@ dependencies = [
     "python-multipart>=0.0.9,<1.0",
     "opentelemetry-api>=1.27,<2.0",
     "opentelemetry-sdk>=1.27,<2.0",
+    "duckdb>=1.1,<2.0",
+    "sqlglot>=25.0,<30.0",
+    "openpyxl>=3.1,<4.0",
 ]
 
 [project.optional-dependencies]
@@ -36,6 +39,7 @@ analysis = [
     "pandas>=2.2,<3.0",
     "plotly>=5.24,<7.0",
     "scikit-learn>=1.5,<2.0",
+    "pyarrow>=17.0,<22.0",
 ]
 observability = [
     "langsmith>=0.1,<1.0",
@@ -45,7 +49,7 @@ observability = [
 ]
 cloud-inputs = [
     "boto3>=1.34,<2",
-    "google-cloud-storage>=3,<4",
+    "google-cloud-storage>=2.16,<4",
     "azure-identity>=1.17,<2",
     "azure-storage-blob>=12.20,<13",
 ]
@@ -56,17 +60,32 @@ secrets = [
     "boto3>=1.34,<2.0",
     "azure-identity>=1.17,<2.0",
     "azure-keyvault-secrets>=4.8,<5.0",
-    "cryptography>=48.0.1,<50.0",
+    "cryptography>=44.0.0,<50.0",
     "hvac>=2.3,<3.0",
 ]
 identity = [
-    "cryptography>=48.0.1,<50.0",
+    "cryptography>=44.0.0,<50.0",
     "PyJWT[crypto]>=2.9,<3.0",
 ]
 warehouse = [
-    "cryptography>=48.0.1,<50.0",
-    "pyOpenSSL>=26.0.0,<27.0",
-    "snowflake-connector-python>=4.7.1,<5.0",
+    "cryptography>=44.0.0,<50.0",
+    "pyOpenSSL>=24.0.0,<28.0",
+    "snowflake-connector-python>=3.12,<5.0",
+    "google-cloud-bigquery>=3.25,<4.0",
+    "pymysql>=1.1,<2.0",
+    "databricks-sql-connector>=3.4,<5.0",
+    "pyarrow>=17.0,<22.0",
+]
+all-connectors = [
+    "boto3>=1.34,<2",
+    "google-cloud-storage>=2.16,<4",
+    "google-cloud-bigquery>=3.25,<4.0",
+    "azure-identity>=1.17,<2",
+    "azure-storage-blob>=12.20,<13",
+    "snowflake-connector-python>=3.12,<5.0",
+    "pymysql>=1.1,<2.0",
+    "databricks-sql-connector>=3.4,<5.0",
+    "pyarrow>=17.0,<22.0",
 ]
 
 [tool.setuptools.packages.find]

@@ -121,6 +121,7 @@ class PlannerAgent:
         self.last_plan_source = "deterministic"
         self.last_plan_rationale = ""
         self.last_plan_model: str | None = None
+        self.last_plan_provider: str | None = None
         self.last_plan_warning: str | None = None
 
     def execute(self, agent_input: AgentInput) -> AgentOutput:
@@ -181,6 +182,7 @@ class PlannerAgent:
         self.last_plan_source = "deterministic"
         self.last_plan_rationale = ""
         self.last_plan_model = None
+        self.last_plan_provider = None
         self.last_plan_warning = None
         try:
             gateway = self._llm_gateway or build_llm_gateway()
@@ -202,6 +204,7 @@ class PlannerAgent:
                 self.last_plan_source = "llm"
                 self.last_plan_rationale = str(recommendation["rationale"])[:300]
                 self.last_plan_model = gateway.model
+                self.last_plan_provider = getattr(gateway, "provider", "huggingface")
         except (LLMError, ValueError, TypeError, KeyError) as exc:
             # A provider outage or invalid recommendation must never break analysis.
             self.last_plan_warning = type(exc).__name__

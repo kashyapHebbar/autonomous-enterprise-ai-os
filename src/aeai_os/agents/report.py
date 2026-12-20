@@ -208,7 +208,7 @@ class ReportAgent:
                             "title": "AI Analyst Briefing",
                             "analysis_type": analysis_type,
                             "llm_model": gateway.model,
-                            "llm_provider": "huggingface",
+                            "llm_provider": getattr(gateway, "provider", "huggingface"),
                             "verified_numerically": False,
                             **stored_briefing.metadata,
                         },

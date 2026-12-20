@@ -52,6 +52,12 @@ class AppSettings:
     llm_briefing_model: str = ""
     llm_api_key: str = field(default="", repr=False)
     llm_timeout_seconds: int = 45
+    llm_max_retries: int = 2
+    llm_fallback_provider: str = ""
+    llm_fallback_model: str = ""
+    azure_openai_endpoint: str = ""
+    azure_openai_api_version: str = "2024-10-21"
+    local_llm_base_url: str = "http://127.0.0.1:11434/v1"
     # Upgrade 6: conservative, app-side per-workflow/monthly estimate budgets.
     llm_workflow_budget_usd: float = 0.05
     llm_monthly_budget_usd: float = 4.50
@@ -75,6 +81,7 @@ class AppSettings:
 
 
 def get_settings() -> AppSettings:
+    _active_provider = os.getenv("AEAI_LLM_PROVIDER", "huggingface").strip().lower()
     return AppSettings(
         service_name=os.getenv("AEAI_SERVICE_NAME", "autonomous-enterprise-ai-os"),
         environment=os.getenv("AEAI_ENV", "local"),
@@ -141,12 +148,26 @@ def get_settings() -> AppSettings:
         max_request_body_bytes=int(os.getenv("AEAI_MAX_REQUEST_BODY_BYTES", str(10 * 1024 * 1024))),
         hsts_max_age_seconds=int(os.getenv("AEAI_HSTS_MAX_AGE_SECONDS", "31536000")),
         llm_enabled=_parse_bool(os.getenv("AEAI_LLM_ENABLED"), default=False),
-        llm_provider=os.getenv("AEAI_LLM_PROVIDER", "huggingface").strip().lower(),
-        llm_model=os.getenv("AEAI_LLM_MODEL", "Qwen/Qwen3-32B").strip(),
-        llm_planner_model=os.getenv("AEAI_HF_PLANNER_MODEL", "").strip(),
-        llm_briefing_model=os.getenv("AEAI_HF_BRIEFING_MODEL", "").strip(),
-        llm_api_key=get_env_secret("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", "HF_API_TOKEN"),
+        llm_provider=_active_provider,
+        llm_model=os.getenv(
+            "AEAI_LLM_MODEL", _default_model_for_provider(_active_provider)
+        ).strip(),
+        llm_planner_model=os.getenv(
+            "AEAI_LLM_PLANNER_MODEL", os.getenv("AEAI_HF_PLANNER_MODEL", "")
+        ).strip(),
+        llm_briefing_model=os.getenv(
+            "AEAI_LLM_BRIEFING_MODEL", os.getenv("AEAI_HF_BRIEFING_MODEL", "")
+        ).strip(),
+        llm_api_key=_resolve_provider_api_key(_active_provider),
         llm_timeout_seconds=int(os.getenv("AEAI_LLM_TIMEOUT_SECONDS", "45")),
+        llm_max_retries=max(0, min(int(os.getenv("AEAI_LLM_MAX_RETRIES", "2")), 5)),
+        llm_fallback_provider=os.getenv("AEAI_LLM_FALLBACK_PROVIDER", "").strip().lower(),
+        llm_fallback_model=os.getenv("AEAI_LLM_FALLBACK_MODEL", "").strip(),
+        azure_openai_endpoint=os.getenv("AZURE_OPENAI_ENDPOINT", "").strip(),
+        azure_openai_api_version=os.getenv("AZURE_OPENAI_API_VERSION", "2024-10-21").strip(),
+        local_llm_base_url=os.getenv(
+            "AEAI_LOCAL_LLM_BASE_URL", "http://127.0.0.1:11434/v1"
+        ).strip(),
         llm_workflow_budget_usd=float(os.getenv("AEAI_LLM_WORKFLOW_BUDGET_USD", "0.05")),
         llm_monthly_budget_usd=float(os.getenv("AEAI_LLM_MONTHLY_BUDGET_USD", "4.50")),
         llm_max_calls_per_run=int(os.getenv("AEAI_LLM_MAX_CALLS_PER_RUN", "3")),
@@ -188,6 +209,44 @@ def _parse_bool(value: str | None, *, default: bool) -> bool:
     if value is None or value.strip() == "":
         return default
     return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _default_model_for_provider(provider: str) -> str:
+    normalized = provider.strip().lower()
+    defaults = {
+        "huggingface": "Qwen/Qwen3-32B",
+        "hf": "Qwen/Qwen3-32B",
+        "openai": "gpt-4.1-mini",
+        "azure_openai": "gpt-4.1-mini",
+        "azure": "gpt-4.1-mini",
+        "anthropic": "claude-sonnet-4-20250514",
+        "claude": "claude-sonnet-4-20250514",
+        "gemini": "gemini-2.5-flash",
+        "google": "gemini-2.5-flash",
+        "ollama": "qwen2.5:14b",
+        "vllm": "Qwen/Qwen2.5-14B-Instruct",
+        "local": "qwen2.5:14b",
+    }
+    return defaults.get(normalized, "Qwen/Qwen3-32B")
+
+
+def _resolve_provider_api_key(provider: str, env: Mapping[str, str] | None = None) -> str:
+    normalized = provider.strip().lower()
+    if normalized in {"huggingface", "hf"}:
+        return get_env_secret("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", "HF_API_TOKEN", env=env)
+    if normalized == "openai":
+        return get_env_secret("OPENAI_API_KEY", "AEAI_LLM_API_KEY", env=env)
+    if normalized in {"azure_openai", "azure"}:
+        return get_env_secret("AZURE_OPENAI_API_KEY", "AEAI_LLM_API_KEY", env=env)
+    if normalized in {"anthropic", "claude"}:
+        return get_env_secret("ANTHROPIC_API_KEY", "AEAI_LLM_API_KEY", env=env)
+    if normalized in {"gemini", "google"}:
+        return get_env_secret("GEMINI_API_KEY", "GOOGLE_API_KEY", "AEAI_LLM_API_KEY", env=env)
+    if normalized in {"ollama", "vllm", "local"}:
+        return get_env_secret(
+            "LOCAL_LLM_API_KEY", "AEAI_LLM_API_KEY", default="local-no-key", env=env
+        )
+    return get_env_secret("AEAI_LLM_API_KEY", "HF_TOKEN", env=env)
 
 
 def get_env_secret(

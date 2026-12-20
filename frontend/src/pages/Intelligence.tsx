@@ -26,7 +26,8 @@ import {
   YAxis,
 } from 'recharts';
 import { api } from '../api';
-import { Empty, ErrorBox, Loading, Status, formatNumber, nice } from '../components/Ui';
+import Dropdown from '../components/Dropdown';
+import { Empty, ErrorBox, Loading, Status, formatNumber, nice, timeAgo } from '../components/Ui';
 import type { Analysis } from '../types';
 
 const num = (x: unknown): number => (typeof x === 'number' && Number.isFinite(x) ? x : Number(x) || 0);
@@ -133,23 +134,21 @@ export default function Intelligence() {
           </p>
         </div>
         <div className="sota-head-actions">
-          <label className="sota-select">
-            <Database size={15} />
-            <select
-              aria-label="Select completed workflow"
-              value={id}
-              onChange={(e) => setSelected(e.target.value)}
-            >
-              <option value="" disabled>
-                Select a completed workflow
-              </option>
-              {completed.map((r) => (
-                <option key={r.id} value={r.id}>
-                  {r.task.slice(0, 68)}
-                </option>
-              ))}
-            </select>
-          </label>
+          <Dropdown
+            icon={<Database size={15} />}
+            ariaLabel="Select completed workflow"
+            placeholder="Select a completed workflow"
+            maxWidth={340}
+            value={id}
+            onChange={(val) => setSelected(val)}
+            options={completed.map((r) => ({
+              value: r.id,
+              label: r.task.slice(0, 74),
+              description: `${timeAgo(r.updated_at)} · ${r.id.slice(0, 14)}`,
+              badge: 'Completed',
+              badgeTone: 'mint',
+            }))}
+          />
           {id && (
             <>
               <Link className="btn btn-secondary" to={`/workflows/${encodeURIComponent(id)}`}>

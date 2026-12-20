@@ -59,6 +59,17 @@ class ProcurementAnalysisResult:
 
 
 def analyze_procurement_dataset(adapter: DatasetQueryAdapter) -> ProcurementAnalysisResult:
+    from aeai_os.data.duckdb_engine import (
+        OUT_OF_CORE_ROW_THRESHOLD,
+        analyze_procurement_out_of_core,
+    )
+
+    adapter_path = getattr(adapter, "path", None)
+    row_counter = getattr(adapter, "row_count", None)
+    if adapter_path is not None and callable(row_counter):
+        if int(row_counter()) > OUT_OF_CORE_ROW_THRESHOLD:
+            return ProcurementAnalysisResult(payload=analyze_procurement_out_of_core(adapter_path))
+
     rows = adapter.rows()
     columns = adapter.columns()
     resolved = _resolve_columns(columns)

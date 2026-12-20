@@ -20,9 +20,40 @@ from aeai_os.data.warehouse import (
 )
 from aeai_os.observability.tracing import start_span
 
-DataSourceType = Literal["local_file", "sqlite", "snowflake", "cloud"]
+DataSourceType = Literal[
+    "local_file",
+    "sqlite",
+    "duckdb",
+    "snowflake",
+    "postgres",
+    "mysql",
+    "bigquery",
+    "databricks",
+    "cloud",
+    "s3_object",
+    "gcs_object",
+    "azure_blob",
+]
 ValidationStatus = Literal["ok", "invalid"]
-ALLOWED_LOCAL_DATASET_EXTENSIONS = {".csv", ".tsv", ".json", ".parquet"}
+ALLOWED_LOCAL_DATASET_EXTENSIONS = {
+    ".csv",
+    ".tsv",
+    ".json",
+    ".jsonl",
+    ".ndjson",
+    ".parquet",
+    ".xlsx",
+}
+WAREHOUSE_DATA_SOURCE_TYPES = {
+    "sqlite",
+    "duckdb",
+    "snowflake",
+    "postgres",
+    "mysql",
+    "bigquery",
+    "databricks",
+}
+OBJECT_INSTALLATION_SOURCE_TYPES = {"s3_object", "gcs_object", "azure_blob"}
 
 
 @dataclass(frozen=True)
@@ -51,10 +82,10 @@ class DataSourceRecord:
 
     def dataset_metadata(self) -> dict[str, Any]:
         base_metadata = dict(self.metadata)
-        source = "warehouse" if self.source_type in {"sqlite", "snowflake"} else "reference"
+        source = "warehouse" if self.source_type in WAREHOUSE_DATA_SOURCE_TYPES else "reference"
         dataset_format = (
             self.source_type
-            if self.source_type not in {"local_file", "cloud"}
+            if self.source_type in WAREHOUSE_DATA_SOURCE_TYPES
             else _local_format(self.dataset_uri)
         )
         return {
@@ -312,10 +343,14 @@ class DataSourceRegistry:
                     )
                 except CloudError as exc:
                     result = _invalid(str(exc), {})
-            elif source.source_type == "sqlite":
-                result = _validate_sqlite_source(source)
+            elif source.source_type in {"sqlite", "duckdb"}:
+                result = _validate_local_warehouse_source(source)
             elif source.source_type == "snowflake":
                 result = self._validate_snowflake_source(source)
+            elif source.source_type in {"postgres", "mysql", "bigquery", "databricks"}:
+                result = self._validate_enterprise_warehouse_source(source)
+            elif source.source_type in OBJECT_INSTALLATION_SOURCE_TYPES:
+                result = self._validate_object_installation_source(source)
             else:
                 result = _invalid(
                     f"Unsupported data source type: {source.source_type}.",
@@ -392,13 +427,113 @@ class DataSourceRegistry:
             },
         )
 
+    def _validate_enterprise_warehouse_source(
+        self,
+        source: DataSourceRecord,
+    ) -> DataSourceValidationResult:
+        label = {
+            "postgres": "PostgreSQL",
+            "mysql": "MySQL",
+            "bigquery": "BigQuery",
+            "databricks": "Databricks",
+        }.get(source.source_type, source.source_type.title())
+        installation_id = str(source.metadata.get("installation_id") or "").strip()
+        if installation_id:
+            try:
+                from aeai_os.connectors.explorer import ConnectorExplorer
+
+                installation = self._connector_registry.get_installation(
+                    installation_id, source.organization_id
+                )
+                if installation.workspace_id not in {None, source.workspace_id}:
+                    raise ValueError("Connector installation is not available in this workspace.")
+                reference = warehouse_reference_from_metadata(
+                    source.dataset_uri,
+                    _warehouse_metadata(source),
+                )
+                connector = ConnectorExplorer(self._connector_registry).warehouse_connector(
+                    installation
+                )
+                columns = connector.describe(reference)
+            except (KeyError, ValueError, WarehouseConnectorError) as exc:
+                return _invalid(
+                    f"{label} source could not be reached through the saved connection. {exc}",
+                    {"connector_id": source.connector_id, "installation_id": installation_id},
+                )
+            return _ok(
+                f"{label} source is reachable through the saved connection.",
+                {
+                    "connector_id": source.connector_id,
+                    "installation_id": installation_id,
+                    "column_count": len(columns),
+                    "columns": [column.name for column in columns],
+                },
+            )
+
+        try:
+            health = self._connector_registry.health(source.connector_id)
+        except KeyError as exc:
+            return _invalid(str(exc), {"connector_id": source.connector_id})
+        if health.status != "ok":
+            return _invalid(
+                f"{label} source is not configured. " + health.message,
+                {"connector_id": source.connector_id, **health.details},
+            )
+        try:
+            reference = warehouse_reference_from_metadata(
+                source.dataset_uri,
+                _warehouse_metadata(source),
+            )
+        except WarehouseConnectorError as exc:
+            return _invalid(str(exc), {"connector_id": source.connector_id})
+        relation = reference.qualified_table if reference.table else "query"
+        return _ok(
+            f"{label} source configuration is valid.",
+            {
+                "connector_id": source.connector_id,
+                "credential_profile_id": source.credential_profile_id,
+                "relation": relation,
+            },
+        )
+
+    def _validate_object_installation_source(
+        self,
+        source: DataSourceRecord,
+    ) -> DataSourceValidationResult:
+        installation_id = str(source.metadata.get("installation_id") or "").strip()
+        asset_id = str(source.metadata.get("asset_id") or source.metadata.get("key") or "").strip()
+        if not installation_id or not asset_id:
+            return _invalid(
+                "Cloud object source requires an authorized connector installation and asset key.",
+                {"source_type": source.source_type},
+            )
+        try:
+            installation = self._connector_registry.get_installation(
+                installation_id, source.organization_id
+            )
+            if installation.workspace_id not in {None, source.workspace_id}:
+                raise ValueError("Connector installation is not available in this workspace.")
+        except (KeyError, ValueError) as exc:
+            return _invalid(
+                f"Cloud object installation is unavailable: {exc}",
+                {"installation_id": installation_id},
+            )
+        return _ok(
+            "Cloud object dataset is bound to an authorized connector installation.",
+            {
+                "connector_id": source.connector_id,
+                "installation_id": installation_id,
+                "asset_id": asset_id,
+            },
+        )
+
 
 def _validate_local_file_source(source: DataSourceRecord) -> DataSourceValidationResult:
     path = Path(source.dataset_uri).expanduser()
     extension = path.suffix.lower()
     if extension not in ALLOWED_LOCAL_DATASET_EXTENSIONS:
         return _invalid(
-            "Local dataset must be one of: csv, tsv, json, parquet.",
+            "Local dataset must be one of: csv, tsv, json, jsonl, parquet, xlsx.",
             {"dataset_uri": source.dataset_uri, "extension": extension},
         )
     if not path.exists():
@@ -422,7 +557,8 @@ def _validate_local_file_source(source: DataSourceRecord) -> DataSourceValidatio
     )
 
 
-def _validate_sqlite_source(source: DataSourceRecord) -> DataSourceValidationResult:
+def _validate_local_warehouse_source(source: DataSourceRecord) -> DataSourceValidationResult:
+    label = "DuckDB" if source.source_type == "duckdb" else "SQLite"
     try:
         reference = warehouse_reference_from_metadata(
             source.dataset_uri,
@@ -433,7 +569,7 @@ def _validate_sqlite_source(source: DataSourceRecord) -> DataSourceValidationRes
     except WarehouseConnectorError as exc:
         return _invalid(str(exc), {"connector_id": source.connector_id})
     return _ok(
-        "SQLite source is reachable.",
+        f"{label} source is reachable.",
         {
             "connector_id": source.connector_id,
             "credential_profile_id": source.credential_profile_id,
@@ -444,7 +580,9 @@ def _validate_sqlite_source(source: DataSourceRecord) -> DataSourceValidationRes
 
 
 def _warehouse_metadata(source: DataSourceRecord) -> dict[str, Any]:
-    warehouse_source = "snowflake" if source.source_type == "snowflake" else "sqlite"
+    warehouse_source = (
+        source.source_type if source.source_type in WAREHOUSE_DATA_SOURCE_TYPES else "sqlite"
+    )
     return {
         **source.metadata,
         "source": "warehouse",
@@ -454,17 +592,35 @@ def _warehouse_metadata(source: DataSourceRecord) -> dict[str, Any]:
 
 
 def _default_connector_id(source_type: DataSourceType) -> str:
-    if source_type == "snowflake":
-        return "snowflake-default"
-    if source_type == "sqlite":
-        return "sqlite-local"
-    return "cloud-object" if source_type == "cloud" else "local-file"
+    defaults = {
+        "snowflake": "snowflake-default",
+        "sqlite": "sqlite-local",
+        "duckdb": "duckdb-local",
+        "postgres": "postgres-default",
+        "mysql": "mysql-default",
+        "bigquery": "bigquery-default",
+        "databricks": "databricks-default",
+        "cloud": "cloud-object",
+        "s3_object": "s3-storage",
+        "gcs_object": "gcs-storage",
+        "azure_blob": "azure-blob",
+    }
+    return defaults.get(source_type, "local-file")
 
 
 def _default_credential_profile_id(source_type: DataSourceType) -> str:
-    if source_type == "snowflake":
-        return "snowflake-default"
-    return "server-identity" if source_type == "cloud" else "local-filesystem"
+    defaults = {
+        "snowflake": "snowflake-default",
+        "postgres": "postgres-default",
+        "mysql": "mysql-default",
+        "bigquery": "bigquery-default",
+        "databricks": "databricks-default",
+        "cloud": "server-identity",
+        "s3_object": "aws-s3-default",
+        "gcs_object": "gcp-storage-default",
+        "azure_blob": "azure-blob-default",
+    }
+    return defaults.get(source_type, "local-filesystem")
 
 
 def _normalize_id(value: str) -> str:

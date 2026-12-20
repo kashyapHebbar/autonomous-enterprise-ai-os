@@ -17,6 +17,7 @@ import {
   UserRound,
 } from 'lucide-react';
 import { api } from '../api';
+import Dropdown from '../components/Dropdown';
 import { useSession } from '../components/SessionGate';
 import { Empty, ErrorBox, Loading, Status, formatNumber, nice, timeAgo } from '../components/Ui';
 import type { Investigation } from '../types';
@@ -282,32 +283,43 @@ export default function Investigations() {
                 onChange={(e) => setQuery(e.target.value)}
               />
             </label>
-            <label className="sota-select">
-              <Filter size={14} />
-              <select
-                aria-label="Filter case severity"
-                value={severityFilter}
-                onChange={(e) => setSeverityFilter(e.target.value)}
-              >
-                {SEVERITY_OPTIONS.map((sev) => (
-                  <option key={sev} value={sev}>
-                    {sev === 'all' ? 'All severities' : `${nice(sev)} severity`}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="sota-select">
-              <UserRound size={14} />
-              <select
-                aria-label="Filter case assignee"
-                value={assigneeFilter}
-                onChange={(e) => setAssigneeFilter(e.target.value as 'all' | 'unassigned' | 'mine')}
-              >
-                <option value="all">All assignees</option>
-                <option value="unassigned">Unassigned only</option>
-                <option value="mine">Assigned to me ({user.user_id})</option>
-              </select>
-            </label>
+            <Dropdown
+              icon={<Filter size={14} />}
+              ariaLabel="Filter case severity"
+              searchable={false}
+              value={severityFilter}
+              onChange={(val) => setSeverityFilter(val)}
+              options={SEVERITY_OPTIONS.map((sev) => ({
+                value: sev,
+                label: sev === 'all' ? 'All severities' : `${nice(sev)} severity`,
+                badgeTone:
+                  sev === 'critical'
+                    ? 'amber'
+                    : sev === 'high'
+                      ? 'amber'
+                      : sev === 'medium'
+                        ? 'blue'
+                        : 'mint',
+              }))}
+            />
+            <Dropdown
+              icon={<UserRound size={14} />}
+              ariaLabel="Filter case assignee"
+              searchable={false}
+              value={assigneeFilter}
+              onChange={(val) => setAssigneeFilter(val as 'all' | 'unassigned' | 'mine')}
+              options={[
+                { value: 'all', label: 'All assignees', description: 'Show every triaged & open case' },
+                { value: 'unassigned', label: 'Unassigned only', description: 'Cases awaiting owner' },
+                {
+                  value: 'mine',
+                  label: `Assigned to me (${user.user_id})`,
+                  description: 'Your personal triage queue',
+                  badge: 'Mine',
+                  badgeTone: 'mint',
+                },
+              ]}
+            />
           </div>
         </div>
       </section>

@@ -1,34 +1,50 @@
 import { lazy, Suspense, useMemo, useState } from 'react';
 import '../upgrade10.css';
 import { Link, useNavigate } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowRight,
   ArrowUpRight,
   Code2,
+  Cpu,
   Database,
   MessageCircle,
+  Radio,
   ShieldCheck,
   Sparkles,
+  Terminal,
   Wallet,
 } from 'lucide-react';
 import { api } from '../api';
 import { AskRunPanel } from '../components/AskRunPanel';
-import { Empty, ErrorBox, Loading, formatNumber, nice } from '../components/Ui';
+import Dropdown, { type DropdownOption } from '../components/Dropdown';
+import { useSession } from '../components/SessionGate';
+import { Empty, ErrorBox, Loading, formatNumber, nice, timeAgo } from '../components/Ui';
 import type { Analysis } from '../types';
 
 const AnalystCalculationsPanel = lazy(() => import('../components/AnalystCalculationsPanel'));
+const SqlAnalystPanel = lazy(() => import('../components/SqlAnalystPanel'));
 
-type CopilotMode = 'qa' | 'calc' | 'both';
+type CopilotMode = 'qa' | 'sql' | 'calc' | 'both';
 
 export default function AIAnalyst() {
   const navigate = useNavigate();
+  const qc = useQueryClient();
+  const { user, accounts } = useSession();
+  const canAdmin = !accounts || user.permissions.includes('administer');
+
   const {
     data: runs = [],
     isLoading,
     isError,
     error,
   } = useQuery({ queryKey: ['runs'], queryFn: api.runs });
+
+  const llmStatus = useQuery({
+    queryKey: ['llm-providers'],
+    queryFn: api.llmProviders,
+    retry: false,
+  });
 
   const completed = useMemo(
     () =>
@@ -39,8 +55,47 @@ export default function AIAnalyst() {
   );
   const [selected, setSelected] = useState('');
   const [mode, setMode] = useState<CopilotMode>('qa');
+  const [selectedRoute, setSelectedRoute] = useState('');
+
   const id = selected || completed[0]?.id || '';
   const active = completed.find((r) => r.id === id);
+
+  const defaultRoute = llmStatus.data
+    ? `${llmStatus.data.active_provider}::${llmStatus.data.active_model}`
+    : 'huggingface::Qwen/Qwen3-32B';
+  const activeRoute = selectedRoute || defaultRoute;
+  const [activeProvider, activeModel] = activeRoute.split('::');
+
+  const modelOptions = useMemo<DropdownOption[]>(() => {
+    const providers = llmStatus.data?.providers ?? [];
+    const out: DropdownOption[] = [];
+    for (const p of providers) {
+      for (const m of p.models) {
+        out.push({
+          value: `${p.id}::${m}`,
+          label: `${p.vendor} · ${m}`,
+          description: p.description,
+          badge: p.local_vpc ? 'Local VPC' : p.configured ? 'Configured' : `Set ${p.env_keys[0]}`,
+          badgeTone: p.configured ? 'mint' : p.local_vpc ? 'blue' : 'amber',
+          group: p.name,
+        });
+      }
+    }
+    return out;
+  }, [llmStatus.data]);
+
+  async function handleModelRouteChange(nextRoute: string) {
+    setSelectedRoute(nextRoute);
+    const [prov, mod] = nextRoute.split('::');
+    if (canAdmin && prov && mod) {
+      try {
+        await api.updateLlmRuntimeConfig({ provider: prov, model: mod });
+        await qc.invalidateQueries({ queryKey: ['llm-providers'] });
+      } catch {
+        // Per-request override still applies even for non-admin sessions
+      }
+    }
+  }
 
   const artifacts = useQuery({
     queryKey: ['artifacts', id],
@@ -67,30 +122,43 @@ export default function AIAnalyst() {
       <header className="sota-head">
         <div className="sota-head-copy">
           <span className="sota-kicker">
-            <MessageCircle size={13} /> EVIDENCE-GROUNDED AI COPILOT
+            <Radio size={13} /> MULTI-PROVIDER STREAMING AI COPILOT
           </span>
           <h1>AI Analyst Copilot</h1>
           <p className="sota-head-sub">
-            Ask grounded questions over persisted findings or run a new AST-guarded Python calculation—zero
-            background LLM calls happen until you submit.
+            Stream grounded answers over SSE, synthesize AST-verified DuckDB SQL on 1M+ rows, and
+            route across OpenAI, Anthropic, Gemini, Azure OpenAI, Hugging Face, or local Ollama.
           </p>
         </div>
         <div className="sota-head-actions">
+          {modelOptions.length > 0 && (
+            <Dropdown
+              icon={<Cpu size={15} />}
+              prefix="Model"
+              ariaLabel="Choose LLM provider and model"
+              searchPlaceholder="Search OpenAI, Claude, Gemini, Qwen, Ollama…"
+              maxWidth={310}
+              value={activeRoute}
+              onChange={(val) => void handleModelRouteChange(val)}
+              options={modelOptions}
+            />
+          )}
           {completed.length > 0 && (
-            <label className="sota-select">
-              <Database size={15} />
-              <select
-                aria-label="Choose completed analysis"
-                value={id}
-                onChange={(e) => setSelected(e.target.value)}
-              >
-                {completed.map((r) => (
-                  <option value={r.id} key={r.id}>
-                    {r.task.slice(0, 72)}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <Dropdown
+              icon={<Database size={15} />}
+              ariaLabel="Choose completed analysis"
+              searchPlaceholder="Search completed workflow runs…"
+              maxWidth={320}
+              value={id}
+              onChange={(val) => setSelected(val)}
+              options={completed.map((r) => ({
+                value: r.id,
+                label: r.task.slice(0, 72),
+                description: `${timeAgo(r.updated_at)} · ${r.id.slice(0, 14)}`,
+                badge: 'Completed',
+                badgeTone: 'mint',
+              }))}
+            />
           )}
           {id && (
             <Link className="btn btn-secondary" to={`/workflows/${encodeURIComponent(id)}`}>
@@ -130,6 +198,15 @@ export default function AIAnalyst() {
             <button
               type="button"
               role="tab"
+              aria-selected={mode === 'sql'}
+              className={`sota-tab ${mode === 'sql' ? 'is-active' : ''}`}
+              onClick={() => setMode('sql')}
+            >
+              <Terminal size={15} /> DuckDB &amp; Governed SQL
+            </button>
+            <button
+              type="button"
+              role="tab"
               aria-selected={mode === 'calc'}
               className={`sota-tab ${mode === 'calc' ? 'is-active' : ''}`}
               onClick={() => setMode('calc')}
@@ -143,7 +220,7 @@ export default function AIAnalyst() {
               className={`sota-tab ${mode === 'both' ? 'is-active' : ''}`}
               onClick={() => setMode('both')}
             >
-              <Sparkles size={15} /> Split View (Both Tools)
+              <Sparkles size={15} /> Split View (All Tools)
             </button>
           </div>
 
@@ -154,8 +231,20 @@ export default function AIAnalyst() {
                 <AskRunPanel
                   key={`qa-${id}`}
                   runId={id}
+                  provider={activeProvider}
+                  model={activeModel}
                   onViewEvidence={() => navigate(`/workflows/${encodeURIComponent(id)}`)}
                 />
+              )}
+              {(mode === 'sql' || mode === 'both') && (
+                <Suspense fallback={<div className="panel">Loading DuckDB SQL Studio…</div>}>
+                  <SqlAnalystPanel
+                    key={`sql-${id}`}
+                    runId={id}
+                    provider={activeProvider}
+                    model={activeModel}
+                  />
+                </Suspense>
               )}
               {(mode === 'calc' || mode === 'both') && (
                 <Suspense fallback={<div className="panel">Loading calculation sandbox…</div>}>
@@ -164,8 +253,56 @@ export default function AIAnalyst() {
               )}
             </div>
 
-            {/* Right Rail: Pinned Verified Context & Cost Guardrails */}
+            {/* Right Rail: Pinned Verified Context, Multi-Provider Router & Cost Guardrails */}
             <aside style={{ display: 'flex', flexDirection: 'column', gap: 16, minWidth: 0 }}>
+              <section className="sota-card">
+                <div className="sota-card-head">
+                  <div>
+                    <h2>Multi-provider LLM router</h2>
+                    <p>Active model route, retry backoff &amp; SSE status</p>
+                  </div>
+                  <span className="sota-chip mint">
+                    <Radio size={12} /> SSE Ready
+                  </span>
+                </div>
+                <div
+                  className="sota-card-body"
+                  style={{ display: 'flex', flexDirection: 'column', gap: 8 }}
+                >
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      padding: '8px 10px',
+                      borderRadius: 9,
+                      background: 'var(--surface-soft)',
+                      border: '1px solid var(--border-soft)',
+                      fontSize: 12.5,
+                    }}
+                  >
+                    <span style={{ color: 'var(--text-soft)' }}>Active route</span>
+                    <strong className="sota-mono">
+                      {activeProvider}:{activeModel}
+                    </strong>
+                  </div>
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                    {(llmStatus.data?.providers ?? []).map((p) => (
+                      <span
+                        key={p.id}
+                        className={`sota-chip ${p.configured ? 'mint' : p.local_vpc ? 'blue' : ''}`}
+                        title={p.description}
+                      >
+                        {p.vendor} · {p.configured ? 'Ready' : 'Env key'}
+                      </span>
+                    ))}
+                  </div>
+                  <small style={{ color: 'var(--text-muted)', fontSize: 11.5 }}>
+                    Circuit breaker: up to {llmStatus.data?.max_retries ?? 2} automatic exponential
+                    backoff retries on transient 429/503 responses.
+                  </small>
+                </div>
+              </section>
+
               <section className="sota-card">
                 <div className="sota-card-head">
                   <div>
@@ -174,7 +311,10 @@ export default function AIAnalyst() {
                   </div>
                   <span className="sota-chip mint">Reconciled</span>
                 </div>
-                <div className="sota-card-body" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <div
+                  className="sota-card-body"
+                  style={{ display: 'flex', flexDirection: 'column', gap: 10 }}
+                >
                   {active && (
                     <p style={{ margin: 0, fontSize: 13, fontWeight: 560, color: 'var(--text)' }}>
                       {active.task.split('\n')[0]}
@@ -221,20 +361,23 @@ export default function AIAnalyst() {
                     <h3>Governance &amp; cost guardrails</h3>
                   </div>
                 </div>
-                <div className="sota-card-body" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <div
+                  className="sota-card-body"
+                  style={{ display: 'flex', flexDirection: 'column', gap: 10 }}
+                >
                   <div className="sota-callout" style={{ padding: '10px 12px', fontSize: 12.5 }}>
                     <ShieldCheck size={16} />
                     <span>
-                      <strong>Zero hallucinated math:</strong> Grounded Q&amp;A cites persisted KPI facts;
-                      Python calculations run deterministic read-only aggregations before generating
-                      commentary.
+                      <strong>Zero hallucinated math:</strong> Grounded Q&amp;A cites persisted KPI
+                      facts; DuckDB SQL Studio enforces <code className="sota-mono">sqlglot</code>{' '}
+                      read-only AST verification.
                     </span>
                   </div>
                   <div className="sota-callout" style={{ padding: '10px 12px', fontSize: 12.5 }}>
                     <Wallet size={16} />
                     <span>
-                      Each submitted prompt may use at most 1 Hugging Face call under your workflow budget
-                      cap. <Link to="/usage">View AI FinOps →</Link>
+                      Every provider call reserves against your shared FinOps ledger before dispatch.{' '}
+                      <Link to="/usage">View AI FinOps →</Link>
                     </span>
                   </div>
                 </div>

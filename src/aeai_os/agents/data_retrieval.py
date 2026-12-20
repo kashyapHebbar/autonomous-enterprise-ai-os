@@ -6,15 +6,15 @@ from aeai_os.agents.base import AgentInput, AgentOutput
 from aeai_os.connectors import ConnectorRegistry
 from aeai_os.connectors.explorer import ConnectorExplorer
 from aeai_os.data import (
-    CsvDatasetAdapter,
     DataIngestionError,
     DatasetAnalysisPlan,
     WarehouseConnectorRegistry,
     WarehouseDatasetAdapter,
     build_dataset_analysis_plan,
+    build_local_dataset_adapter,
     dataset_reference_from_metadata,
     default_warehouse_registry,
-    profile_csv_dataset,
+    profile_tabular_dataset,
     profile_tabular_rows,
 )
 from aeai_os.runs.models import ArtifactRecord
@@ -65,9 +65,8 @@ class DataRetrievalAgent:
                 dataset_kind = "warehouse"
             else:
                 dataset_path = self._artifact_store.local_path(dataset.uri)
-                profile = profile_csv_dataset(dataset_path)
-                adapter = CsvDatasetAdapter.from_path(dataset_path)
-                adapter_name = "CsvDatasetAdapter"
+                profile = profile_tabular_dataset(dataset_path)
+                adapter, adapter_name = build_local_dataset_adapter(dataset_path)
                 dataset_kind = (
                     "public_url" if dataset.uri.lower().startswith("https://") else "local_file"
                 )

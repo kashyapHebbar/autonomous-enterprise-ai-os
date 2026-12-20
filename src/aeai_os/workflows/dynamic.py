@@ -10,7 +10,7 @@ from aeai_os.data import (
     WarehouseDatasetAdapter,
     dataset_reference_from_metadata,
     default_warehouse_registry,
-    profile_csv_dataset,
+    profile_tabular_dataset,
     profile_tabular_rows,
 )
 from aeai_os.llm.budget import BudgetPolicy, llm_usage_scope
@@ -73,6 +73,7 @@ def execute_dynamic_workflow(
                         analysis_plan.model_dump(),
                         source=planner.last_plan_source,
                         model=planner.last_plan_model,
+                        provider=planner.last_plan_provider,
                         rationale=planner.last_plan_rationale,
                         warning=planner.last_plan_warning,
                     )
@@ -108,11 +109,18 @@ def _profile_dataset(uri, metadata, artifact_store, connector_registry=None):
 
     local_path = artifact_store.local_path(uri)
     check_local_csv_capacity(local_path)
-    return profile_csv_dataset(local_path)
+    return profile_tabular_dataset(local_path)
 
 
 def _planning_event(
-    run_id, plan, *, source="deterministic", model=None, rationale="", warning=None
+    run_id,
+    plan,
+    *,
+    source="deterministic",
+    model=None,
+    provider=None,
+    rationale="",
+    warning=None,
 ):
     from uuid import uuid4
 
@@ -130,7 +138,7 @@ def _planning_event(
             "analysis_plan": plan,
             "planner_source": source,
             "planner_model": model,
-            "planner_provider": "huggingface" if source == "llm" else None,
+            "planner_provider": (provider or "huggingface") if source == "llm" else None,
             "planner_rationale": rationale,
             "planner_warning": warning,
         },

@@ -13,7 +13,8 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 import { ArtifactExplorer } from '../components/ArtifactExplorer';
-import { Empty, ErrorBox, Loading, Status, timeAgo } from '../components/Ui';
+import Dropdown from '../components/Dropdown';
+import { Empty, ErrorBox, Loading, Status, nice, timeAgo } from '../components/Ui';
 import type { Artifact } from '../types';
 import './report-gallery.css';
 
@@ -60,23 +61,21 @@ export default function Artifacts() {
           </p>
         </div>
         <div className="sota-head-actions">
-          <label className="sota-select">
-            <FolderOpen size={15} />
-            <select
-              aria-label="Choose workflow"
-              value={activeRun}
-              onChange={(e) => setSelectedRun(e.target.value)}
-            >
-              <option value="" disabled>
-                Choose an investigation
-              </option>
-              {sorted.map((r) => (
-                <option key={r.id} value={r.id}>
-                  {r.task.slice(0, 72)}
-                </option>
-              ))}
-            </select>
-          </label>
+          <Dropdown
+            icon={<FolderOpen size={15} />}
+            ariaLabel="Choose workflow"
+            placeholder="Choose an investigation"
+            maxWidth={340}
+            value={activeRun}
+            onChange={(val) => setSelectedRun(val)}
+            options={sorted.map((r) => ({
+              value: r.id,
+              label: r.task.slice(0, 74),
+              description: `${timeAgo(r.updated_at)} · ${r.id.slice(0, 14)}`,
+              badge: nice(r.status),
+              badgeTone: r.status === 'completed' ? 'mint' : 'neutral',
+            }))}
+          />
           {activeRun && (
             <Link to={`/workflows/${encodeURIComponent(activeRun)}`} className="btn btn-secondary">
               Investigation details <ArrowRight size={14} />

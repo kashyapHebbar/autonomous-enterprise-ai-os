@@ -29,6 +29,7 @@ def create_app(
     from aeai_os.api.connectors import build_connectors_router
     from aeai_os.api.data_sources import build_data_sources_router
     from aeai_os.api.investigations import build_investigations_router
+    from aeai_os.api.llm import build_llm_router
     from aeai_os.api.metrics import build_metrics_router
     from aeai_os.api.monitoring import build_monitoring_router
     from aeai_os.api.operations import build_operations_router
@@ -286,6 +287,7 @@ def create_app(
         )
     )
     app.include_router(build_metrics_router(run_repository))
+    app.include_router(build_llm_router())
     app.include_router(build_operations_router(run_repository, settings))
     app.include_router(build_performance_router(run_repository))
     app.include_router(build_scaling_router(run_repository, artifact_store))

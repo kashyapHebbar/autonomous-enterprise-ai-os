@@ -20,7 +20,7 @@ from aeai_os.runs.models import AgentEventRecord
 from aeai_os.runs.repository import utc_now
 from aeai_os.schemas.enums import AgentEventType, ArtifactType
 
-DEFAULT_MAX_ROWS = 1_000_000
+DEFAULT_MAX_ROWS = 5_000_000
 
 
 def _amount(value: Any) -> Decimal | None:
@@ -50,8 +50,8 @@ def _close(actual: Decimal, reported: Any) -> bool:
 def stream_reconcile(
     path: Path, analysis: dict[str, Any], *, max_rows: int = DEFAULT_MAX_ROWS
 ) -> dict[str, Any]:
-    if not 1 <= max_rows <= 2_000_000:
-        raise ValueError("Audit row cap must be between 1 and 2,000,000.")
+    if not 1 <= max_rows <= 10_000_000:
+        raise ValueError("Audit row cap must be between 1 and 10,000,000.")
     started = time.perf_counter()
     before = path.stat()
     if path.suffix.lower() != ".csv" or not path.is_file():
@@ -226,11 +226,11 @@ def check_local_csv_capacity(path: Path, *, max_mib: int | None = None) -> None:
     """
     if max_mib is None:
         try:
-            max_mib = int(os.environ.get("AEAI_MAX_SOURCE_CSV_MIB", "96"))
+            max_mib = int(os.environ.get("AEAI_MAX_SOURCE_CSV_MIB", "2048"))
         except ValueError:
-            max_mib = 96
-    if not 1 <= max_mib <= 1024:
-        raise ValueError("AEAI_MAX_SOURCE_CSV_MIB must be between 1 and 1024.")
+            max_mib = 2048
+    if not 1 <= max_mib <= 10240:
+        raise ValueError("AEAI_MAX_SOURCE_CSV_MIB must be between 1 and 10240.")
     if path.suffix.lower() == ".csv" and path.stat().st_size > max_mib * 1024 * 1024:
         raise ValueError(
             "This CSV exceeds the configured safe in-memory analysis size. "

@@ -13,6 +13,7 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import { api } from '../api';
+import Dropdown from '../components/Dropdown';
 import { Empty, ErrorBox, Loading, formatNumber, nice } from '../components/Ui';
 import type { Analysis } from '../types';
 
@@ -172,22 +173,20 @@ export default function CompareRuns() {
                     </Link>
                   )}
                 </div>
-                <select
-                  aria-label="First analysis"
-                  className="sota-select"
-                  style={{ width: '100%', padding: '9px 11px', color: 'var(--text)' }}
+                <Dropdown
+                  fullWidth
+                  ariaLabel="First analysis"
                   value={left}
-                  onChange={(e) => {
-                    setLeft(e.target.value);
-                    setParams({ left: e.target.value, right }, { replace: true });
+                  onChange={(val) => {
+                    setLeft(val);
+                    setParams({ left: val, right }, { replace: true });
                   }}
-                >
-                  {completed.map((r) => (
-                    <option value={r.id} key={r.id}>
-                      {r.task.slice(0, 84)}
-                    </option>
-                  ))}
-                </select>
+                  options={completed.map((r) => ({
+                    value: r.id,
+                    label: r.task.slice(0, 84),
+                    description: `${new Date(r.updated_at).toLocaleString()} · ${r.id.slice(0, 14)}`,
+                  }))}
+                />
                 {lRun && (
                   <small style={{ color: 'var(--text-muted)', fontSize: 12 }}>
                     Completed {new Date(lRun.updated_at).toLocaleString()} · Currency:{' '}
@@ -211,22 +210,20 @@ export default function CompareRuns() {
                     </Link>
                   )}
                 </div>
-                <select
-                  aria-label="Second analysis"
-                  className="sota-select"
-                  style={{ width: '100%', padding: '9px 11px', color: 'var(--text)' }}
+                <Dropdown
+                  fullWidth
+                  ariaLabel="Second analysis"
                   value={right}
-                  onChange={(e) => {
-                    setRight(e.target.value);
-                    setParams({ left, right: e.target.value }, { replace: true });
+                  onChange={(val) => {
+                    setRight(val);
+                    setParams({ left, right: val }, { replace: true });
                   }}
-                >
-                  {completed.map((r) => (
-                    <option value={r.id} key={r.id}>
-                      {r.task.slice(0, 84)}
-                    </option>
-                  ))}
-                </select>
+                  options={completed.map((r) => ({
+                    value: r.id,
+                    label: r.task.slice(0, 84),
+                    description: `${new Date(r.updated_at).toLocaleString()} · ${r.id.slice(0, 14)}`,
+                  }))}
+                />
                 {rRun && (
                   <small style={{ color: 'var(--text-muted)', fontSize: 12 }}>
                     Completed {new Date(rRun.updated_at).toLocaleString()} · Currency:{' '}

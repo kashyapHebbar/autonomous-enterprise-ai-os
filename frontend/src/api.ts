@@ -1,6 +1,6 @@
 import type { RiskScreeningJob } from './risk-types';
 import type { ScalableSummary } from './scaling-types';
-import type { AgentEvent, AgentRegistration, Analysis, Artifact, Connector, ConnectorBrowse, ConnectorHealth, ConnectorInstallation, ConnectorPreview, CredentialProfile, DataSource, Evaluation, GraphNode, Investigation, InvestigationSummary, PolicyRegistry, Run, RunDetail, RunQuestion, AnalystCalculation, UserSession, WorkflowJob, IntelligenceOverview, WorkspaceHealth, VisualizationCube, Monitor, MonitorAlert, MonitoringSummary, MonitorExecution, OperationsStatus, PerformanceSummary, RunVerification, UsageSummaryResponse } from './types';
+import type { AgentEvent, AgentRegistration, Analysis, Artifact, Connector, ConnectorBrowse, ConnectorHealth, ConnectorInstallation, ConnectorPreview, CredentialProfile, DataSource, Evaluation, GraphNode, Investigation, InvestigationSummary, LlmProvidersStatusResponse, PolicyRegistry, Run, RunDetail, RunQuestion, AnalystCalculation, SqlAnalystCalculation, SseStreamPacket, UserSession, WorkflowJob, IntelligenceOverview, WorkspaceHealth, VisualizationCube, Monitor, MonitorAlert, MonitoringSummary, MonitorExecution, OperationsStatus, PerformanceSummary, RunVerification, UsageSummaryResponse } from './types';
 
 export class ApiError extends Error { constructor(message: string, readonly status: number) { super(message); this.name = 'ApiError'; } }
 function humanError(detail: unknown): string {
@@ -32,7 +32,64 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
 }
 const json = (body: unknown): RequestInit => ({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 const enc = encodeURIComponent;
+
+export async function postSseStream<T>(
+  path: string,
+  body: unknown,
+  onPacket: (pkt: SseStreamPacket<T>) => void,
+): Promise<T> {
+  const headers = new Headers({ 'Content-Type': 'application/json', 'X-AEAI-Client': 'workspace' });
+  if (identity && /^[a-zA-Z0-9_.@-]+$/.test(identity)) headers.set('X-AEAI-User', identity);
+  const response = await fetch(path, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers,
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) {
+    const payload: unknown = await response.json().catch(() => undefined);
+    const detail =
+      payload && typeof payload === 'object' && 'detail' in payload
+        ? (payload as { detail: unknown }).detail
+        : payload;
+    throw new ApiError(humanError(detail) || `HTTP ${response.status}`, response.status);
+  }
+  if (!response.body) throw new ApiError('Streaming body unavailable', 502);
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let completedRecord: T | null = null;
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split('\n');
+    buffer = lines.pop() ?? '';
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line.startsWith('data:')) continue;
+      const dataText = line.slice(5).trim();
+      if (!dataText) continue;
+      const pkt = JSON.parse(dataText) as SseStreamPacket<T>;
+      onPacket(pkt);
+      if (pkt.type === 'error') {
+        throw new ApiError(pkt.detail, 502);
+      }
+      if (pkt.type === 'complete') {
+        completedRecord = pkt.record;
+      }
+    }
+  }
+  if (!completedRecord) {
+    throw new ApiError('Stream ended before completion record arrived.', 502);
+  }
+  return completedRecord;
+}
+
 export const api = {
+  llmProviders: () => request<LlmProvidersStatusResponse>('/llm/providers'),
+  updateLlmRuntimeConfig: (payload: {provider?: string; model?: string; fallback_provider?: string; fallback_model?: string}) => request<LlmProvidersStatusResponse>('/llm/runtime-config', json(payload)),
   authMode:()=>request<{mode:string}>('/auth/mode'),
   signIn:(register:boolean,body:unknown)=>request(register?'/auth/register':'/auth/login',json(body)),
   signOut:()=>request('/auth/logout',{method:'POST'}),
@@ -61,8 +118,12 @@ export const api = {
   graph: (id: string) => request<GraphNode[]>(`/runs/${enc(id)}/graph-nodes`),
   analystCalculations: (id: string) => request<AnalystCalculation[]>(`/runs/${enc(id)}/analyst-tools`),
   calculateFollowup: (id: string, question: string) => request<AnalystCalculation>(`/runs/${enc(id)}/analyst-tools`, json({question})),
+  sqlAnalystQueries: (id: string) => request<SqlAnalystCalculation[]>(`/runs/${enc(id)}/sql-analyst`),
+  runSqlAnalyst: (id: string, payload: {question?: string; sql?: string; chart_kind?: 'bar'|'line'|'area'|'table'; provider?: string; model?: string}) => request<SqlAnalystCalculation>(`/runs/${enc(id)}/sql-analyst`, json(payload)),
+  streamSqlAnalyst: (id: string, payload: {question?: string; sql?: string; chart_kind?: 'bar'|'line'|'area'|'table'; provider?: string; model?: string}, onPacket: (pkt: SseStreamPacket<SqlAnalystCalculation>) => void) => postSseStream<SqlAnalystCalculation>(`/runs/${enc(id)}/sql-analyst/stream`, payload, onPacket),
   runQuestions: (id: string) => request<RunQuestion[]>(`/runs/${enc(id)}/questions`),
-  askRun: (id: string, question: string) => request<RunQuestion>(`/runs/${enc(id)}/questions`, json({question})),
+  askRun: (id: string, question: string, provider?: string, model?: string) => request<RunQuestion>(`/runs/${enc(id)}/questions`, json({question, provider, model})),
+  streamAskRun: (id: string, payload: {question: string; provider?: string; model?: string}, onPacket: (pkt: SseStreamPacket<RunQuestion>) => void) => postSseStream<RunQuestion>(`/runs/${enc(id)}/questions/stream`, payload, onPacket),
   events: (id: string) => request<AgentEvent[]>(`/runs/${enc(id)}/events`),
   artifacts: (id: string) => request<Artifact[]>(`/runs/${enc(id)}/artifacts`),
   evaluations: (id: string) => request<Evaluation[]>(`/runs/${enc(id)}/evaluations`),

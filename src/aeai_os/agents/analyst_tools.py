@@ -99,17 +99,18 @@ def load_run_aggregates(
     resolved = path.resolve()
     # Tight allowlist: the project demo and its managed artifact storage only.
     project = Path.cwd().resolve()
-    allowed = [project / "examples", artifact_root.resolve()]
+    allowed = [project / "examples", (project / "data").resolve(), artifact_root.resolve()]
     if not any(resolved.is_relative_to(root) for root in allowed):
         raise ValueError("CSV is outside the local example or managed upload directory.")
-    if resolved.stat().st_size > 5 * 1024 * 1024:
-        raise ValueError("CSV exceeds the five-megabyte calculation limit.")
     mapping = (analysis.get("dataset") or {}).get("resolved_columns") or {}
     if not isinstance(mapping, dict):
         raise ValueError("Dataset semantic mapping is unavailable.")
     measure = mapping.get("amount")
     if not isinstance(measure, str) or not measure:
         raise ValueError("No verified numeric spending column is available.")
+
+    if resolved.stat().st_size > 5 * 1024 * 1024:
+        return _load_run_aggregates_duckdb(resolved, analysis, mapping, measure)
 
     summary: dict[str, Any] = {
         "amounts": defaultdict(float),
@@ -130,7 +131,7 @@ def load_run_aggregates(
                 raise ValueError("CSV columns changed since the workflow was completed.")
         for index, row in enumerate(reader):
             if index >= 10000:
-                raise ValueError("Dataset exceeds the ten-thousand-row calculation limit.")
+                return _load_run_aggregates_duckdb(resolved, analysis, mapping, measure)
             summary["observed_rows"] += 1
             amount = _parse_amount(row.get(measure))
             if amount is None or not math.isfinite(amount):
@@ -169,6 +170,109 @@ def load_run_aggregates(
     summary["categories"] = sorted(summary["categories"])
     summary["departments"] = sorted(summary["departments"])
     return summary
+
+
+def _load_run_aggregates_duckdb(
+    resolved: Path,
+    analysis: dict[str, Any],
+    mapping: dict[str, Any],
+    measure: str,
+) -> dict[str, Any]:
+    """Out-of-core DuckDB pre-aggregation for multi-million-row CSVs (>5 MB or >10k rows)."""
+    from aeai_os.data.duckdb_engine import (
+        open_dataset_duckdb,
+        quote_ident,
+        sql_clean_numeric_expr,
+        sql_month_expr,
+    )
+
+    conn, cols = open_dataset_duckdb(resolved, lock_external_access=False)
+    try:
+        if not cols or len(cols) > 60 or len(cols) != len(set(cols)) or measure not in cols:
+            raise ValueError("CSV schema does not match the verified analysis.")
+        for role in ("supplier", "category", "department", "date"):
+            if role in mapping and mapping[role] not in cols:
+                raise ValueError("CSV columns changed since the workflow was completed.")
+
+        cnt_row = conn.execute("SELECT COUNT(*) FROM dataset").fetchone()
+        observed_rows = int(cnt_row[0] or 0) if cnt_row else 0
+        original = analysis.get("dataset") or {}
+        expected_count = original.get("row_count")
+        if isinstance(expected_count, int) and expected_count != observed_rows:
+            raise ValueError("CSV row count changed since the workflow completed.")
+
+        amt_sql = sql_clean_numeric_expr(quote_ident(measure))
+
+        def _dim_expr(role: str) -> str:
+            col_name = mapping.get(role)
+            if not col_name:
+                return "''"
+            ident = quote_ident(col_name)
+            return f"SUBSTR(TRIM(COALESCE(CAST({ident} AS VARCHAR), '')), 1, 90)"
+
+        sup_sql = _dim_expr("supplier")
+        cat_sql = _dim_expr("category")
+        dept_sql = _dim_expr("department")
+        mth_sql = (
+            sql_month_expr(quote_ident(mapping["date"]))
+            if mapping.get("date")
+            else "CAST(NULL AS VARCHAR)"
+        )
+
+        buckets = conn.execute(
+            f"SELECT {sup_sql} AS sup, {cat_sql} AS cat, {dept_sql} AS dept, "
+            f"{mth_sql} AS mth, SUM({amt_sql}) AS total_amt, COUNT(*) AS tx_cnt "
+            f"FROM dataset WHERE {amt_sql} IS NOT NULL "
+            "GROUP BY sup, cat, dept, mth"
+        ).fetchall()
+
+        aggregates: list[tuple[str, str, str, str | None, float, int]] = []
+        months: set[str] = set()
+        suppliers: set[str] = set()
+        categories: set[str] = set()
+        departments: set[str] = set()
+        current_total = 0.0
+        for sup, cat, dept, mth, total_amt, tx_cnt in buckets:
+            if total_amt is None or not math.isfinite(float(total_amt)):
+                continue
+            s_val = str(sup or "")
+            c_val = str(cat or "")
+            d_val = str(dept or "")
+            m_val = str(mth) if mth else None
+            amt_f = float(total_amt)
+            cnt_i = int(tx_cnt)
+            aggregates.append((s_val, c_val, d_val, m_val, amt_f, cnt_i))
+            current_total += amt_f
+            if m_val:
+                months.add(m_val)
+            if s_val:
+                suppliers.add(s_val)
+            if c_val:
+                categories.add(c_val)
+            if d_val:
+                departments.add(d_val)
+
+        expected_total = (analysis.get("kpis") or {}).get("total_spend")
+        if isinstance(expected_total, (int, float)):
+            if not math.isfinite(current_total) or not math.isclose(
+                current_total,
+                float(expected_total),
+                rel_tol=1e-6,
+                abs_tol=0.05,
+            ):
+                raise ValueError("CSV spending totals changed since the workflow completed.")
+
+        return {
+            "observed_rows": observed_rows,
+            "rows": [("__duckdb_bucket__", "", "", None, current_total)] if aggregates else [],
+            "aggregates": aggregates,
+            "months": sorted(months),
+            "suppliers": sorted(suppliers),
+            "categories": sorted(categories),
+            "departments": sorted(departments),
+        }
+    finally:
+        conn.close()
 
 
 def _eligible_plan(raw: dict[str, Any], dataset: dict[str, Any]) -> dict[str, Any]:
@@ -233,7 +337,12 @@ def run_approved_tool(
     last = plan["last_month"] or months[-1] if months else None
     if tool == "period_comparison" and first == last:
         raise ValueError("Please compare two different months.")
-    for name, category, department, month, amount in dataset["rows"]:
+    source_records = (
+        dataset["aggregates"]
+        if "aggregates" in dataset
+        else [(n, c, d, m, a, 1) for n, c, d, m, a in dataset["rows"]]
+    )
+    for name, category, department, month, amount, tx_weight in source_records:
         if supplier and name != supplier:
             continue
         if tool == "supplier_totals":
@@ -255,7 +364,7 @@ def run_approved_tool(
         if not key:
             continue
         grouped[key][0] += amount
-        grouped[key][1] += 1
+        grouped[key][1] += int(tx_weight)
     if any(not math.isfinite(value) for value, _ in grouped.values()):
         raise ValueError("Aggregate sum is not finite.")
     eligible = [(key, value, count) for key, (value, count) in grouped.items() if count >= 2]

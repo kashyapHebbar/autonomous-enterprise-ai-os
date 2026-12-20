@@ -1,4 +1,5 @@
 import Drawer from '../components/Drawer';
+import Dropdown from '../components/Dropdown';
 import { useSession } from '../components/SessionGate';
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
@@ -21,7 +22,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api';
-import { Empty, ErrorBox, Loading } from '../components/Ui';
+import { Empty, ErrorBox, Loading, timeAgo } from '../components/Ui';
 import { downloadChartCSV, saveBlob, VizCard } from '../components/VizCharts';
 import {
   deriveCharts,
@@ -256,20 +257,20 @@ export default function Visualizations() {
         <div className="sota-head-actions">
           {id && (
             <>
-              <label className="sota-select">
-                <Database size={15} />
-                <select
-                  value={id}
-                  aria-label="Select a completed investigation"
-                  onChange={(e) => selectRun(e.target.value)}
-                >
-                  {completed.map((r) => (
-                    <option key={r.id} value={r.id}>
-                      {r.task.slice(0, 68)}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              <Dropdown
+                icon={<Database size={15} />}
+                ariaLabel="Select a completed investigation"
+                maxWidth={340}
+                value={id}
+                onChange={(val) => selectRun(val)}
+                options={completed.map((r) => ({
+                  value: r.id,
+                  label: r.task.slice(0, 72),
+                  description: `${timeAgo(r.updated_at)} · ${r.id.slice(0, 14)}`,
+                  badge: 'Completed',
+                  badgeTone: 'mint',
+                }))}
+              />
               <button
                 type="button"
                 className="btn btn-secondary"
@@ -411,24 +412,26 @@ export default function Visualizations() {
               </div>
 
               <div className="vz-filter-row">
-                {keys.map((key) => (
-                  <label key={key}>
-                    <span>{labels[key]}</span>
-                    <select
-                      aria-label={`Filter ${labels[key]}`}
-                      value={filters[key]}
-                      onChange={(e) => updateFilter(key, e.target.value)}
-                      disabled={!valuesFor(cube, key).length}
-                    >
-                      <option value="">All {labels[key].toLowerCase()}s</option>
-                      {valuesFor(cube, key).map((value) => (
-                        <option key={value} value={value}>
-                          {value}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                ))}
+                {keys.map((key) => {
+                  const vals = valuesFor(cube, key);
+                  return (
+                    <div key={key} className="sota-field">
+                      <span>{labels[key]}</span>
+                      <Dropdown
+                        fullWidth
+                        size="sm"
+                        ariaLabel={`Filter ${labels[key]}`}
+                        disabled={!vals.length}
+                        value={filters[key]}
+                        onChange={(val) => updateFilter(key, val)}
+                        options={[
+                          { value: '', label: `All ${labels[key].toLowerCase()}s` },
+                          ...vals.map((v) => ({ value: v, label: v })),
+                        ]}
+                      />
+                    </div>
+                  );
+                })}
               </div>
 
               {activeFilters.length > 0 && (

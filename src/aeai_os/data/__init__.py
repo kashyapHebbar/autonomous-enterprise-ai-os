@@ -1,6 +1,18 @@
 """Dataset ingestion and retrieval helpers."""
 
-from aeai_os.data.adapters import CsvDatasetAdapter, DatasetQueryAdapter
+from aeai_os.data.adapters import (
+    CsvDatasetAdapter,
+    DatasetQueryAdapter,
+    build_local_dataset_adapter,
+)
+from aeai_os.data.duckdb_engine import (
+    OUT_OF_CORE_ROW_THRESHOLD,
+    SUPPORTED_TABULAR_EXTENSIONS,
+    DuckDBDatasetAdapter,
+    open_dataset_duckdb,
+    open_sandboxed_duckdb_from_rows,
+    profile_tabular_dataset,
+)
 from aeai_os.data.intelligence import (
     DatasetAnalysisPlan,
     analysis_plan_from_schema,
@@ -43,6 +55,9 @@ from aeai_os.data.warehouse import (
 __all__ = [
     "CsvDatasetAdapter",
     "CsvDatasetProfile",
+    "DuckDBDatasetAdapter",
+    "OUT_OF_CORE_ROW_THRESHOLD",
+    "SUPPORTED_TABULAR_EXTENSIONS",
     "DataIngestionError",
     "DataSourceAlreadyExistsError",
     "DataSourceNotFoundError",
@@ -65,12 +80,16 @@ __all__ = [
     "WarehouseConnectorRegistry",
     "WarehouseDatasetReference",
     "WarehouseQueryResult",
+    "build_local_dataset_adapter",
     "dataset_reference_from_metadata",
     "analysis_plan_from_schema",
     "build_dataset_analysis_plan",
     "default_warehouse_registry",
     "is_warehouse_dataset",
+    "open_dataset_duckdb",
+    "open_sandboxed_duckdb_from_rows",
     "profile_csv_dataset",
+    "profile_tabular_dataset",
     "profile_tabular_rows",
     "warehouse_reference_from_metadata",
 ]

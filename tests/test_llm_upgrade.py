@@ -119,9 +119,13 @@ def test_settings_require_hf_token_only_when_opted_in(monkeypatch):
     assert build_llm_gateway(AppSettings(llm_enabled=False)) is None
     with pytest.raises(LLMError, match="Hugging Face token"):
         build_llm_gateway(AppSettings(llm_enabled=True, llm_api_key=""))
-    with pytest.raises(LLMError, match="Only Hugging Face"):
+    openai_gw = build_llm_gateway(
+        AppSettings(llm_enabled=True, llm_provider="openai", llm_api_key="sk_test_only")
+    )
+    assert openai_gw.provider == "openai"
+    with pytest.raises(LLMError, match="Unsupported LLM provider"):
         build_llm_gateway(
-            AppSettings(llm_enabled=True, llm_provider="openai", llm_api_key="hf_abc")
+            AppSettings(llm_enabled=True, llm_provider="unknown_vendor", llm_api_key="abc")
         )
 
 

@@ -18,13 +18,13 @@ from aeai_os.analytics.reproducible import (
 from aeai_os.connectors import ConnectorRegistry
 from aeai_os.connectors.explorer import ConnectorExplorer
 from aeai_os.data import (
-    CsvDatasetAdapter,
     DataIngestionError,
     DatasetQueryAdapter,
     WarehouseConnectorRegistry,
     WarehouseDatasetAdapter,
     analysis_plan_from_schema,
     build_dataset_analysis_plan,
+    build_local_dataset_adapter,
     dataset_reference_from_metadata,
     default_warehouse_registry,
     profile_tabular_rows,
@@ -226,10 +226,7 @@ class AnalyticsCodeAgent:
                 ),
                 connector.__class__.__name__,
             )
-        return (
-            CsvDatasetAdapter.from_path(self._artifact_store.local_path(dataset.uri)),
-            "CsvDatasetAdapter",
-        )
+        return build_local_dataset_adapter(self._artifact_store.local_path(dataset.uri))
 
     def _resolve_dataset_artifact(self, agent_input: AgentInput) -> ArtifactRecord:
         artifact_id = (

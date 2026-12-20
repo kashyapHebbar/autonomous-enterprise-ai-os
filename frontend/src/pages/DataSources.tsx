@@ -1,5 +1,6 @@
 import { CloudInput } from '../components/CloudInput';
 import Drawer from '../components/Drawer';
+import Dropdown from '../components/Dropdown';
 import { useSession } from '../components/SessionGate';
 import { useMemo, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
@@ -43,6 +44,7 @@ export default function DataSources() {
   // Dataset registration drawer
   const [registerOpen, setRegisterOpen] = useState(false);
   const [cloud, setCloud] = useState(false);
+  const [regSourceType, setRegSourceType] = useState<string>('local_file');
   const [uri, setUri] = useState('');
   const [regError, setRegError] = useState<string | null>(null);
   const [regBusy, setRegBusy] = useState(false);
@@ -125,7 +127,7 @@ export default function DataSources() {
     try {
       await api.registerDataSource({
         ...form,
-        source_type: cloud ? 'cloud' : 'local_file',
+        source_type: cloud ? 'cloud' : regSourceType,
         dataset_uri: cloud ? uri : form.dataset_uri,
       });
       await qc.invalidateQueries({ queryKey: ['data-sources'] });
@@ -678,9 +680,18 @@ export default function DataSources() {
                         <strong style={{ fontSize: 14.5 }}>{c.name}</strong>
                         <Status status={c.status} />
                       </div>
-                      <small style={{ color: 'var(--text-muted)' }}>
-                        {nice(c.kind)} · {c.provider}
-                      </small>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                        <small style={{ color: 'var(--text-muted)' }}>
+                          {nice(c.kind)} · {c.provider}
+                        </small>
+                        {typeof c.metadata?.sdk_installed === 'boolean' && (
+                          <span className={`sota-chip ${c.metadata.sdk_installed ? 'mint' : ''}`}>
+                            {c.metadata.sdk_installed
+                              ? `SDK Ready · ${String(c.metadata.sdk_package || c.provider)}`
+                              : `SDK Missing · ${String(c.metadata.sdk_package || c.provider)}`}
+                          </span>
+                        )}
+                      </div>
                       <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
                         {c.capabilities.slice(0, 4).map((cap) => (
                           <span key={cap} className="sota-chip">
@@ -820,19 +831,83 @@ export default function DataSources() {
                 onChange={(e) => setForm({ ...form, name: e.target.value })}
               />
             </label>
-            <label className="sota-field">
-              <span>Storage location</span>
-              <select
-                value={cloud ? 'cloud' : 'local'}
-                onChange={(e) => {
-                  setCloud(e.target.value === 'cloud');
+            <div className="sota-field">
+              <span>Source provider</span>
+              <Dropdown
+                fullWidth
+                ariaLabel="Source provider"
+                value={cloud ? 'cloud' : regSourceType}
+                onChange={(val) => {
+                  if (val === 'cloud') {
+                    setCloud(true);
+                  } else {
+                    setCloud(false);
+                    setRegSourceType(val);
+                  }
                   setRegError(null);
                 }}
-              >
-                <option value="local">Local server file</option>
-                <option value="cloud">Cloud object storage (S3 / GCS / Azure)</option>
-              </select>
-            </label>
+                options={[
+                  {
+                    value: 'local_file',
+                    label: 'Local server file',
+                    description: 'CSV, TSV, Parquet, JSONL, or Excel (.xlsx)',
+                    badge: 'DuckDB',
+                    badgeTone: 'mint',
+                    group: 'Files & Cloud Lakes',
+                  },
+                  {
+                    value: 'cloud',
+                    label: 'Cloud object prefix',
+                    description: 'Amazon S3, Google Cloud Storage, or Azure Blob',
+                    badge: 'S3 / GCS / AZ',
+                    badgeTone: 'blue',
+                    group: 'Files & Cloud Lakes',
+                  },
+                  {
+                    value: 'snowflake',
+                    label: 'Snowflake Data Cloud',
+                    description: 'snowflake://DATABASE/SCHEMA/TABLE',
+                    group: 'Enterprise Warehouses & Databases',
+                  },
+                  {
+                    value: 'postgres',
+                    label: 'PostgreSQL / RDS / Supabase / Neon',
+                    description: 'postgresql://DATABASE/SCHEMA/TABLE',
+                    group: 'Enterprise Warehouses & Databases',
+                  },
+                  {
+                    value: 'bigquery',
+                    label: 'Google BigQuery',
+                    description: 'bigquery://PROJECT/DATASET/TABLE',
+                    group: 'Enterprise Warehouses & Databases',
+                  },
+                  {
+                    value: 'databricks',
+                    label: 'Databricks Lakehouse SQL',
+                    description: 'databricks://CATALOG/SCHEMA/TABLE',
+                    group: 'Enterprise Warehouses & Databases',
+                  },
+                  {
+                    value: 'mysql',
+                    label: 'MySQL / Aurora / Cloud SQL',
+                    description: 'mysql://DATABASE/TABLE',
+                    group: 'Enterprise Warehouses & Databases',
+                  },
+                  {
+                    value: 'duckdb',
+                    label: 'DuckDB Analytical Database',
+                    description: 'duckdb:///path/analytics.duckdb#table',
+                    group: 'Enterprise Warehouses & Databases',
+                  },
+                  {
+                    value: 'sqlite',
+                    label: 'SQLite Database',
+                    description: 'sqlite:///path/warehouse.sqlite#table',
+                    group: 'Enterprise Warehouses & Databases',
+                  },
+                ]}
+              />
+            </div>
             <label className="sota-field">
               <span>Dataset owner</span>
               <input
@@ -844,16 +919,20 @@ export default function DataSources() {
             </label>
             {!cloud ? (
               <label className="sota-field sota-field-wide">
-                <span>Dataset file path</span>
+                <span>Dataset path or warehouse URI</span>
                 <input
                   required
-                  placeholder="examples/procurement_demo.csv"
+                  placeholder={
+                    regSourceType === 'local_file'
+                      ? 'examples/procurement_demo.csv'
+                      : `${regSourceType}://database/schema/table`
+                  }
                   value={form.dataset_uri}
                   onChange={(e) => setForm({ ...form, dataset_uri: e.target.value })}
                 />
                 <small>
-                  Use a bundled example (<code className="sota-mono">examples/procurement_demo.csv</code>) or
-                  a workspace file under <code className="sota-mono">data/{user.organization_id}/</code>.
+                  Supports CSV, TSV, Parquet, JSONL, Excel (.xlsx), or direct warehouse URIs. For browsable
+                  S3 / GCS / Azure / DB catalogs, use the <strong>Connector Installations</strong> tab.
                 </small>
               </label>
             ) : (
@@ -886,22 +965,31 @@ export default function DataSources() {
           onClose={() => setInstallOpen(false)}
         >
           <form onSubmit={submitInstallation} className="sota-form-grid">
-            <label className="sota-field">
+            <div className="sota-field">
               <span>Connector provider</span>
-              <select
+              <Dropdown
+                fullWidth
+                ariaLabel="Connector provider"
                 value={activeConnector?.id || ''}
-                onChange={(e) => {
-                  setInstConnectorId(e.target.value);
+                onChange={(val) => {
+                  setInstConnectorId(val);
                   setInstConfig({});
                 }}
-              >
-                {(connectors.data ?? []).map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name} ({c.id})
-                  </option>
-                ))}
-              </select>
-            </label>
+                options={(connectors.data ?? []).map((c) => ({
+                  value: c.id,
+                  label: c.name,
+                  description: `${nice(c.kind)} · ${c.provider} (${c.id})`,
+                  badge: c.metadata?.sdk_installed ? 'SDK Ready' : undefined,
+                  badgeTone: 'mint',
+                  group:
+                    c.kind === 'object_storage'
+                      ? 'Cloud Object Data Lakes'
+                      : c.kind === 'warehouse'
+                        ? 'Enterprise Warehouses & Databases'
+                        : 'Files & Integrations',
+                }))}
+              />
+            </div>
             <label className="sota-field">
               <span>Installation name</span>
               <input

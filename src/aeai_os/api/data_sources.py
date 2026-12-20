@@ -47,8 +47,19 @@ class CreateDataSourceRequest(BaseModel):
             "local": "local_file",
             "file": "local_file",
             "csv": "local_file",
+            "parquet": "local_file",
+            "xlsx": "local_file",
             "warehouse_sqlite": "sqlite",
             "snowflake_warehouse": "snowflake",
+            "postgresql": "postgres",
+            "rds": "postgres",
+            "supabase": "postgres",
+            "neon": "postgres",
+            "aurora": "mysql",
+            "bq": "bigquery",
+            "s3": "s3_object",
+            "gcs": "gcs_object",
+            "azure": "azure_blob",
         }
         return aliases.get(normalized, normalized)
 

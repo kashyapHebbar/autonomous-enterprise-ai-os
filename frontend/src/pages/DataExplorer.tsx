@@ -14,7 +14,8 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { api } from '../api';
-import { Empty, ErrorBox, Loading, formatNumber, nice } from '../components/Ui';
+import Dropdown from '../components/Dropdown';
+import { Empty, ErrorBox, Loading, formatNumber, nice, timeAgo } from '../components/Ui';
 
 type ColumnRole = 'measure' | 'dimension' | 'temporal' | 'identifier';
 type ColumnInfo = {
@@ -193,23 +194,21 @@ export default function DataExplorer() {
           </p>
         </div>
         <div className="sota-head-actions">
-          <label className="sota-select">
-            <Database size={15} />
-            <select
-              aria-label="Select analysis"
-              value={id}
-              onChange={(e) => setSelected(e.target.value)}
-            >
-              <option value="" disabled>
-                Choose a completed analysis
-              </option>
-              {sorted.map((r) => (
-                <option key={r.id} value={r.id}>
-                  {r.task.slice(0, 68)}
-                </option>
-              ))}
-            </select>
-          </label>
+          <Dropdown
+            icon={<Database size={15} />}
+            ariaLabel="Select analysis"
+            placeholder="Choose a completed analysis"
+            maxWidth={340}
+            value={id}
+            onChange={(val) => setSelected(val)}
+            options={sorted.map((r) => ({
+              value: r.id,
+              label: r.task.slice(0, 74),
+              description: `${timeAgo(r.updated_at)} · ${r.id.slice(0, 14)}`,
+              badge: nice(r.status),
+              badgeTone: r.status === 'completed' ? 'mint' : 'neutral',
+            }))}
+          />
           {id && (
             <Link to={`/workflows/${encodeURIComponent(id)}`} className="btn btn-secondary">
               <ShieldCheck size={15} /> Source run <ArrowRight size={14} />

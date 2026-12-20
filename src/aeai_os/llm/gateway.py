@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import re
 import ssl
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextlib import nullcontext
 from typing import Any, Protocol
 from urllib.error import HTTPError, URLError
@@ -52,6 +52,8 @@ class HuggingFaceChatGateway:
     The API uses the Hugging Face router's standard chat JSON envelope. Its
     compatibility with OpenAI-style wire formats does NOT contact OpenAI.
     """
+
+    provider = "huggingface"
 
     def __init__(
         self,
@@ -218,29 +220,130 @@ class HuggingFaceChatGateway:
             if tracker is not None and reservation is not None:
                 tracker.finish(reservation, usage, succeeded=succeeded)
 
+    def generate_stream(
+        self,
+        *,
+        instructions: str,
+        input_text: str,
+        schema: dict[str, Any],
+        schema_name: str,
+        max_output_tokens: int = 1200,
+    ) -> Iterator[dict[str, Any]]:
+        """Stream SSE token deltas from router.huggingface.co with full budget accounting."""
+        import httpx
+
+        if len(input_text) > 15000:
+            raise LLMError("Model input exceeds its compact-data budget.")
+        if len(instructions) > 12000:
+            raise LLMError("Model instructions exceed the configured limit.")
+        if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,63}", schema_name):
+            raise LLMError("Invalid JSON output schema name.")
+        if schema.get("type") != "object" or len(json.dumps(schema)) > 12000:
+            raise LLMError("Invalid or oversized JSON schema.")
+
+        from aeai_os.llm.budget import BudgetPolicy, current_usage_tracker, llm_usage_scope
+
+        tracker = current_usage_tracker()
+        settings = get_settings()
+        scope = (
+            llm_usage_scope(f"direct_{uuid4().hex}", BudgetPolicy.from_settings(settings))
+            if tracker is None and settings.llm_enabled
+            else nullcontext()
+        )
+        with scope:
+            active = current_usage_tracker()
+            output_cap = min(max(int(max_output_tokens), 200), 2400)
+            if active is not None:
+                output_cap = min(output_cap, active.policy.max_output_tokens)
+            request_body = {
+                "model": self.model,
+                "messages": [
+                    {"role": "system", "content": instructions + "\n/no_think\nReturn JSON only."},
+                    {"role": "user", "content": input_text},
+                ],
+                "stream": True,
+                "temperature": 0.2,
+                "max_tokens": output_cap,
+                "response_format": {
+                    "type": "json_schema",
+                    "json_schema": {"name": schema_name, "schema": schema, "strict": True},
+                },
+            }
+            reservation = (
+                active.begin(
+                    purpose="briefing",
+                    model=self.model,
+                    body=json.dumps(request_body, ensure_ascii=False),
+                    max_output_tokens=output_cap,
+                )
+                if active is not None
+                else None
+            )
+            usage = None
+            succeeded = False
+            chunks: list[str] = []
+            try:
+                try:
+                    with httpx.Client(timeout=self._timeout, follow_redirects=False) as client:
+                        with client.stream(
+                            "POST",
+                            _HF_CHAT_URL,
+                            headers={
+                                "Authorization": f"Bearer {self._token}",
+                                "Content-Type": "application/json",
+                            },
+                            json=request_body,
+                        ) as resp:
+                            if resp.status_code >= 400:
+                                raise LLMError(
+                                    f"Hugging Face inference returned HTTP {resp.status_code}."
+                                )
+                            for line in resp.iter_lines():
+                                if not line or not line.startswith("data:"):
+                                    continue
+                                data_str = line[5:].strip()
+                                if data_str == "[DONE]":
+                                    break
+                                try:
+                                    pkt = json.loads(data_str)
+                                except ValueError:
+                                    continue
+                                if isinstance(pkt.get("usage"), dict):
+                                    usage = pkt["usage"]
+                                choices = pkt.get("choices") or []
+                                if choices:
+                                    delta = (choices[0].get("delta") or {}).get("content")
+                                    if isinstance(delta, str) and delta:
+                                        chunks.append(delta)
+                                        yield {"type": "delta", "text": delta}
+                except httpx.HTTPError:
+                    raise LLMError("Hugging Face inference is unavailable or timed out.") from None
+                try:
+                    parsed = json.loads("".join(chunks))
+                except ValueError as exc:
+                    raise LLMError("Hugging Face returned invalid structured JSON.") from exc
+                if not isinstance(parsed, dict):
+                    raise LLMError("Model output is not a JSON object.")
+                succeeded = True
+                yield {"type": "result", "data": parsed}
+            finally:
+                if active is not None and reservation is not None:
+                    active.finish(reservation, usage, succeeded=succeeded)
+
 
 def build_llm_gateway(
     settings: AppSettings | None = None,
     *,
     purpose: str = "planner",
-) -> HuggingFaceChatGateway | None:
-    """Build a server-side gateway only when explicitly enabled.
+    provider_override: str | None = None,
+    model_override: str | None = None,
+) -> Any | None:
+    """Build a multi-provider routed LLM gateway when explicitly enabled."""
+    from aeai_os.llm.providers import build_routed_llm_gateway
 
-    Distinct models can be configured for planning and business summaries.
-    Defaults to one strong, currently HF-served open-weight model.
-    """
-    settings = settings or get_settings()
-    if not settings.llm_enabled:
-        return None
-    if settings.llm_provider not in {"huggingface", "hf"}:
-        raise LLMError("Only Hugging Face is supported in this Upgrade 5 edition.")
-    if purpose not in {"planner", "briefing"}:
-        raise LLMError("Unsupported model purpose.")
-    model = (
-        settings.llm_planner_model if purpose == "planner" else settings.llm_briefing_model
-    ) or settings.llm_model
-    return HuggingFaceChatGateway(
-        api_key=settings.llm_api_key,
-        model=model,
-        timeout_seconds=settings.llm_timeout_seconds,
+    return build_routed_llm_gateway(
+        settings=settings,
+        purpose=purpose,
+        provider_override=provider_override,
+        model_override=model_override,
     )

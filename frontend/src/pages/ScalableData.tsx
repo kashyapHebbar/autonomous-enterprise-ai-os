@@ -24,7 +24,8 @@ import {
   YAxis,
 } from 'recharts';
 import { api } from '../api';
-import { Empty, ErrorBox } from '../components/Ui';
+import Dropdown from '../components/Dropdown';
+import { Empty, ErrorBox, timeAgo } from '../components/Ui';
 import type { ScalableGroup, ScalableSummary } from '../scaling-types';
 import '../scalable.css';
 
@@ -174,23 +175,24 @@ export default function ScalableData() {
             flexWrap: 'wrap',
           }}
         >
-          <label className="sota-field" style={{ flex: '1 1 320px' }}>
-            <span>Source investigation (local CSV dataset)</span>
-            <select
-              id="scalable-run"
+          <div className="sota-field" style={{ flex: '1 1 320px' }}>
+            <span>Source investigation (local dataset)</span>
+            <Dropdown
+              fullWidth
+              icon={<Database size={15} />}
+              ariaLabel="Source investigation"
+              placeholder="Select a saved investigation"
               value={selected}
-              onChange={(e) => void selectRun(e.target.value)}
-            >
-              <option value="" disabled>
-                Select a saved investigation
-              </option>
-              {eligible.map((r) => (
-                <option key={r.id} value={r.id}>
-                  {r.task.slice(0, 100)}
-                </option>
-              ))}
-            </select>
-          </label>
+              onChange={(val) => void selectRun(val)}
+              options={eligible.map((r) => ({
+                value: r.id,
+                label: r.task.slice(0, 92),
+                description: `${timeAgo(r.updated_at)} · ${r.id.slice(0, 14)}`,
+                badge: 'Streamable',
+                badgeTone: 'mint',
+              }))}
+            />
+          </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
             <span className="sota-chip mint">
               <Gauge size={13} /> 0 LLM credits

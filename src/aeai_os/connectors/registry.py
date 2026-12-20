@@ -4,6 +4,7 @@ import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+from importlib.util import find_spec
 from typing import Any, Literal, Protocol
 from uuid import uuid4
 
@@ -370,7 +371,29 @@ def build_default_connector_registry(
                     description="Optional mounted directory available to workflow workers.",
                 ),
             ),
-            metadata={"configuration": "dataset_uri"},
+            metadata={
+                "configuration": "dataset_uri",
+                **_sdk_meta("duckdb", "duckdb"),
+                "supported_formats": ["csv", "tsv", "parquet", "jsonl", "xlsx"],
+            },
+        ),
+        ConnectorDefinition(
+            id="duckdb-local",
+            name="DuckDB analytical warehouse",
+            provider="duckdb",
+            kind="warehouse",
+            credential_profile_id="local-filesystem",
+            capabilities=("preview", "describe", "query", "aggregate"),
+            configuration_fields=(
+                ConnectorConfigurationField(
+                    key="database_path",
+                    label="DuckDB file path",
+                    required=True,
+                    placeholder="/data/analytics.duckdb",
+                    description="Path to a local .duckdb analytical database file.",
+                ),
+            ),
+            metadata={"configuration": "dataset_uri", **_sdk_meta("duckdb", "duckdb")},
         ),
         ConnectorDefinition(
             id="sqlite-local",
@@ -387,7 +410,163 @@ def build_default_connector_registry(
                     placeholder="/data/warehouse.db",
                 ),
             ),
-            metadata={"configuration": "dataset_uri"},
+            metadata={"configuration": "dataset_uri", **_sdk_meta("sqlite3", "sqlite3 (stdlib)")},
+        ),
+        ConnectorDefinition(
+            id="postgres-default",
+            name="PostgreSQL (RDS / Supabase / Neon / Cloud SQL)",
+            provider="postgresql",
+            kind="warehouse",
+            credential_profile_id="postgres-default",
+            capabilities=("preview", "describe", "query", "aggregate"),
+            required_env_keys=_postgres_required_keys(values),
+            optional_env_keys=("POSTGRES_PORT", "POSTGRES_SCHEMA", "POSTGRES_SSLMODE"),
+            configuration_fields=(
+                ConnectorConfigurationField(
+                    "host",
+                    "Host",
+                    placeholder="db.internal.company.com",
+                    env_key="POSTGRES_HOST",
+                ),
+                ConnectorConfigurationField(
+                    "port",
+                    "Port",
+                    placeholder="5432",
+                    env_key="POSTGRES_PORT",
+                ),
+                ConnectorConfigurationField(
+                    "database",
+                    "Database",
+                    required=True,
+                    placeholder="analytics",
+                    env_key="POSTGRES_DATABASE",
+                ),
+                ConnectorConfigurationField(
+                    "schema",
+                    "Schema",
+                    placeholder="public",
+                    env_key="POSTGRES_SCHEMA",
+                ),
+                ConnectorConfigurationField(
+                    "sslmode",
+                    "SSL Mode",
+                    placeholder="prefer",
+                    env_key="POSTGRES_SSLMODE",
+                ),
+            ),
+            auth_methods=("password", "dsn", "iam"),
+            metadata=_sdk_meta("psycopg", "psycopg[binary]"),
+        ),
+        ConnectorDefinition(
+            id="mysql-default",
+            name="MySQL (Aurora / Cloud SQL / PlanetScale)",
+            provider="mysql",
+            kind="warehouse",
+            credential_profile_id="mysql-default",
+            capabilities=("preview", "describe", "query", "aggregate"),
+            required_env_keys=_mysql_required_keys(values),
+            optional_env_keys=("MYSQL_PORT",),
+            configuration_fields=(
+                ConnectorConfigurationField(
+                    "host",
+                    "Host",
+                    placeholder="mysql.internal.company.com",
+                    env_key="MYSQL_HOST",
+                ),
+                ConnectorConfigurationField(
+                    "port",
+                    "Port",
+                    placeholder="3306",
+                    env_key="MYSQL_PORT",
+                ),
+                ConnectorConfigurationField(
+                    "database",
+                    "Database",
+                    required=True,
+                    placeholder="analytics",
+                    env_key="MYSQL_DATABASE",
+                ),
+            ),
+            auth_methods=("password", "dsn"),
+            metadata=_sdk_meta("pymysql", "pymysql"),
+        ),
+        ConnectorDefinition(
+            id="bigquery-default",
+            name="Google BigQuery",
+            provider="bigquery",
+            kind="warehouse",
+            credential_profile_id="bigquery-default",
+            capabilities=("preview", "describe", "query", "aggregate"),
+            required_env_keys=_bigquery_required_keys(values),
+            optional_env_keys=("BIGQUERY_LOCATION", "GOOGLE_APPLICATION_CREDENTIALS"),
+            configuration_fields=(
+                ConnectorConfigurationField(
+                    "project_id",
+                    "GCP Project ID",
+                    required=True,
+                    placeholder="enterprise-analytics-prod",
+                    env_key="BIGQUERY_PROJECT",
+                ),
+                ConnectorConfigurationField(
+                    "dataset",
+                    "BigQuery Dataset",
+                    required=True,
+                    placeholder="procurement_mart",
+                    env_key="BIGQUERY_DATASET",
+                ),
+                ConnectorConfigurationField(
+                    "location",
+                    "Location",
+                    placeholder="US",
+                    env_key="BIGQUERY_LOCATION",
+                ),
+            ),
+            auth_methods=("adc", "service_account_json", "workload_identity"),
+            metadata=_sdk_meta("google.cloud.bigquery", "google-cloud-bigquery"),
+        ),
+        ConnectorDefinition(
+            id="databricks-default",
+            name="Databricks Lakehouse SQL",
+            provider="databricks",
+            kind="warehouse",
+            credential_profile_id="databricks-default",
+            capabilities=("preview", "describe", "query", "aggregate"),
+            required_env_keys=(
+                "DATABRICKS_SERVER_HOSTNAME",
+                "DATABRICKS_HTTP_PATH",
+                "DATABRICKS_TOKEN",
+            ),
+            optional_env_keys=("DATABRICKS_CATALOG", "DATABRICKS_SCHEMA"),
+            configuration_fields=(
+                ConnectorConfigurationField(
+                    "server_hostname",
+                    "Server Hostname",
+                    required=True,
+                    placeholder="adb-123456789.7.azuredatabricks.net",
+                    env_key="DATABRICKS_SERVER_HOSTNAME",
+                ),
+                ConnectorConfigurationField(
+                    "http_path",
+                    "SQL Warehouse HTTP Path",
+                    required=True,
+                    placeholder="/sql/1.0/warehouses/abcdef012345",
+                    env_key="DATABRICKS_HTTP_PATH",
+                ),
+                ConnectorConfigurationField(
+                    "catalog",
+                    "Unity Catalog",
+                    placeholder="main",
+                    env_key="DATABRICKS_CATALOG",
+                ),
+                ConnectorConfigurationField(
+                    "schema",
+                    "Schema",
+                    placeholder="default",
+                    env_key="DATABRICKS_SCHEMA",
+                ),
+            ),
+            auth_methods=("pat_token", "oauth_m2m"),
+            metadata=_sdk_meta("databricks.sql", "databricks-sql-connector"),
         ),
         ConnectorDefinition(
             id="snowflake-default",
@@ -428,6 +607,128 @@ def build_default_connector_registry(
             ),
             credential_required=True,
             auth_methods=("key_pair", "oauth", "password"),
+            metadata=_sdk_meta("snowflake.connector", "snowflake-connector-python"),
+        ),
+        ConnectorDefinition(
+            id="s3-storage",
+            name="Amazon S3 Data Lake",
+            provider="aws",
+            kind="object_storage",
+            credential_profile_id="aws-s3-default",
+            capabilities=("browse_objects", "preview", "read_dataset"),
+            required_env_keys=_aws_s3_required_keys(values),
+            optional_env_keys=("AWS_SESSION_TOKEN", "AWS_DEFAULT_REGION", "AWS_S3_ENDPOINT_URL"),
+            configuration_fields=(
+                ConnectorConfigurationField(
+                    "bucket",
+                    "S3 Bucket",
+                    required=True,
+                    placeholder="enterprise-datalake-prod",
+                    env_key="AWS_S3_BUCKET",
+                ),
+                ConnectorConfigurationField(
+                    "region",
+                    "AWS Region",
+                    placeholder="us-east-1",
+                    env_key="AWS_DEFAULT_REGION",
+                ),
+                ConnectorConfigurationField(
+                    "prefix",
+                    "Object Prefix",
+                    placeholder="curated/procurement",
+                ),
+                ConnectorConfigurationField(
+                    "endpoint_url",
+                    "Custom Endpoint URL (MinIO / R2)",
+                    placeholder="https://s3.amazonaws.com",
+                    env_key="AWS_S3_ENDPOINT_URL",
+                ),
+            ),
+            auth_methods=("iam_role", "access_key"),
+            metadata={
+                **_sdk_meta("boto3", "boto3"),
+                "supported_formats": ["csv", "tsv", "parquet", "jsonl", "xlsx"],
+            },
+        ),
+        ConnectorDefinition(
+            id="gcs-storage",
+            name="Google Cloud Storage",
+            provider="gcp",
+            kind="object_storage",
+            credential_profile_id="gcp-storage-default",
+            capabilities=("browse_objects", "preview", "read_dataset"),
+            required_env_keys=(),
+            optional_env_keys=(
+                "GCP_PROJECT_ID",
+                "GOOGLE_APPLICATION_CREDENTIALS",
+                "GCP_SERVICE_ACCOUNT_JSON",
+            ),
+            configuration_fields=(
+                ConnectorConfigurationField(
+                    "bucket",
+                    "GCS Bucket",
+                    required=True,
+                    placeholder="gcp-analytics-lake",
+                    env_key="GCS_BUCKET",
+                ),
+                ConnectorConfigurationField(
+                    "project_id",
+                    "GCP Project ID",
+                    placeholder="enterprise-analytics-prod",
+                    env_key="GCP_PROJECT_ID",
+                ),
+                ConnectorConfigurationField(
+                    "prefix",
+                    "Object Prefix",
+                    placeholder="exports/finance",
+                ),
+            ),
+            auth_methods=("adc", "service_account_json", "workload_identity"),
+            metadata={
+                **_sdk_meta("google.cloud.storage", "google-cloud-storage"),
+                "supported_formats": ["csv", "tsv", "parquet", "jsonl", "xlsx"],
+            },
+        ),
+        ConnectorDefinition(
+            id="azure-blob",
+            name="Azure Blob Storage / ADLS Gen2",
+            provider="azure",
+            kind="object_storage",
+            credential_profile_id="azure-blob-default",
+            capabilities=("browse_objects", "preview", "read_dataset"),
+            required_env_keys=(),
+            optional_env_keys=(
+                "AZURE_STORAGE_CONNECTION_STRING",
+                "AZURE_STORAGE_ACCOUNT_KEY",
+                "AZURE_CLIENT_ID",
+                "AZURE_TENANT_ID",
+            ),
+            configuration_fields=(
+                ConnectorConfigurationField(
+                    "account_name",
+                    "Storage Account Name",
+                    required=True,
+                    placeholder="contosodatalake",
+                    env_key="AZURE_STORAGE_ACCOUNT",
+                ),
+                ConnectorConfigurationField(
+                    "container",
+                    "Container Name",
+                    required=True,
+                    placeholder="analytics",
+                    env_key="AZURE_STORAGE_CONTAINER",
+                ),
+                ConnectorConfigurationField(
+                    "prefix",
+                    "Blob Prefix",
+                    placeholder="curated/spend",
+                ),
+            ),
+            auth_methods=("managed_identity", "connection_string", "account_key"),
+            metadata={
+                **_sdk_meta("azure.storage.blob", "azure-storage-blob"),
+                "supported_formats": ["csv", "tsv", "parquet", "jsonl", "xlsx"],
+            },
         ),
         ConnectorDefinition(
             id="artifact-store",
@@ -470,7 +771,7 @@ def build_default_connector_registry(
             ),
             credential_required=True,
             auth_methods=("iam_role", "access_key"),
-            metadata={"backend": artifact_backend or "local"},
+            metadata={"backend": artifact_backend or "local", **_sdk_meta("boto3", "boto3")},
         ),
         ConnectorDefinition(
             id="github-default",
@@ -483,7 +784,10 @@ def build_default_connector_registry(
             configuration_fields=(ConnectorConfigurationField("organization", "Organization"),),
             credential_required=True,
             auth_methods=("github_app", "token"),
-            metadata={"token_env_options": ["GITHUB_TOKEN", "GH_TOKEN"]},
+            metadata={
+                "token_env_options": ["GITHUB_TOKEN", "GH_TOKEN"],
+                **_sdk_meta("httpx", "httpx"),
+            },
         ),
     ]
     profiles = [
@@ -493,6 +797,66 @@ def build_default_connector_registry(
             credential_type="filesystem",
             env_keys=(),
             description="Local development profile for filesystem-backed datasets.",
+        ),
+        CredentialProfile(
+            id="postgres-default",
+            provider="postgresql",
+            credential_type="password",
+            env_keys=(),
+            secret_env_keys=("POSTGRES_PASSWORD", "POSTGRES_DSN"),
+            alternative_env_groups=(("POSTGRES_DSN", "POSTGRES_PASSWORD"),),
+            description=(
+                "PostgreSQL credentials via POSTGRES_DSN or POSTGRES_USER/POSTGRES_PASSWORD."
+            ),
+        ),
+        CredentialProfile(
+            id="mysql-default",
+            provider="mysql",
+            credential_type="password",
+            env_keys=(),
+            secret_env_keys=("MYSQL_PASSWORD", "MYSQL_DSN"),
+            alternative_env_groups=(("MYSQL_DSN", "MYSQL_PASSWORD"),),
+            description="MySQL credentials via MYSQL_DSN or MYSQL_USER/MYSQL_PASSWORD.",
+        ),
+        CredentialProfile(
+            id="bigquery-default",
+            provider="bigquery",
+            credential_type="service_account_or_adc",
+            env_keys=("BIGQUERY_PROJECT",),
+            secret_env_keys=("GCP_SERVICE_ACCOUNT_JSON",),
+            description="Google BigQuery ADC or service account profile.",
+        ),
+        CredentialProfile(
+            id="databricks-default",
+            provider="databricks",
+            credential_type="token",
+            env_keys=("DATABRICKS_SERVER_HOSTNAME", "DATABRICKS_HTTP_PATH", "DATABRICKS_TOKEN"),
+            secret_env_keys=("DATABRICKS_TOKEN",),
+            description="Databricks SQL Warehouse PAT or OAuth token profile.",
+        ),
+        CredentialProfile(
+            id="aws-s3-default",
+            provider="aws",
+            credential_type="iam_or_access_key",
+            env_keys=(),
+            secret_env_keys=("AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"),
+            description="Amazon S3 IAM role or AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY profile.",
+        ),
+        CredentialProfile(
+            id="gcp-storage-default",
+            provider="gcp",
+            credential_type="adc_or_service_account",
+            env_keys=(),
+            secret_env_keys=("GCP_SERVICE_ACCOUNT_JSON",),
+            description="Google Cloud Storage Application Default Credentials or service account.",
+        ),
+        CredentialProfile(
+            id="azure-blob-default",
+            provider="azure",
+            credential_type="identity_or_key",
+            env_keys=(),
+            secret_env_keys=("AZURE_STORAGE_CONNECTION_STRING", "AZURE_STORAGE_ACCOUNT_KEY"),
+            description="Azure Blob DefaultAzureCredential, connection string, or account key.",
         ),
         CredentialProfile(
             id="snowflake-default",
@@ -554,6 +918,45 @@ def _github_token_keys(env: Mapping[str, str]) -> tuple[str, ...]:
     if _has_env_value(env, "GITHUB_TOKEN") or _has_env_value(env, "GH_TOKEN"):
         return ()
     return ("GITHUB_TOKEN or GH_TOKEN",)
+
+
+def _postgres_required_keys(env: Mapping[str, str]) -> tuple[str, ...]:
+    if _has_env_value(env, "POSTGRES_DSN"):
+        return ()
+    return ("POSTGRES_HOST", "POSTGRES_DATABASE", "POSTGRES_USER", "POSTGRES_PASSWORD")
+
+
+def _mysql_required_keys(env: Mapping[str, str]) -> tuple[str, ...]:
+    if _has_env_value(env, "MYSQL_DSN"):
+        return ()
+    return ("MYSQL_HOST", "MYSQL_DATABASE", "MYSQL_USER", "MYSQL_PASSWORD")
+
+
+def _bigquery_required_keys(env: Mapping[str, str]) -> tuple[str, ...]:
+    has_proj = any(
+        _has_env_value(env, k)
+        for k in ("BIGQUERY_PROJECT", "GCP_PROJECT_ID", "GOOGLE_CLOUD_PROJECT")
+    )
+    missing: list[str] = []
+    if not has_proj:
+        missing.append("BIGQUERY_PROJECT")
+    if not _has_env_value(env, "BIGQUERY_DATASET"):
+        missing.append("BIGQUERY_DATASET")
+    return tuple(missing)
+
+
+def _aws_s3_required_keys(env: Mapping[str, str]) -> tuple[str, ...]:
+    if _has_env_value(env, "AWS_S3_BUCKET"):
+        return ()
+    return ()
+
+
+def _sdk_meta(module_name: str, package_label: str) -> dict[str, Any]:
+    try:
+        installed = find_spec(module_name) is not None
+    except (ImportError, ValueError):
+        installed = False
+    return {"sdk_installed": installed, "sdk_package": package_label}
 
 
 def _has_env_value(env: Mapping[str, str], key: str) -> bool:
