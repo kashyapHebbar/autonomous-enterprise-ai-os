@@ -47,6 +47,12 @@ jobs:
         run: echo "/opt/homebrew/bin" >> "$GITHUB_PATH"
 
       - uses: actions/checkout@v4
+      - name: Use anonymous registry access for public scan databases
+        run: |
+          docker_config="$RUNNER_TEMP/aeai-trivy-config"
+          mkdir -p "$docker_config"
+          printf '%s\n' '{}' > "$docker_config/config.json"
+          printf 'DOCKER_CONFIG=%s\n' "$docker_config" >> "$GITHUB_ENV"
       - name: Render production manifests
         run: kubectl kustomize deploy/kubernetes/overlays/production > "$RUNNER_TEMP/aeai-production.yaml"
       - uses: aquasecurity/trivy-action@v0.36.0
@@ -78,7 +84,11 @@ jobs:
           mkdir -p "$docker_config"
           printf '%s\n' '{}' > "$docker_config/config.json"
           printf 'DOCKER_CONFIG=%s\n' "$docker_config" >> "$GITHUB_ENV"
-      - name: Verify Docker Desktop
+          if [ -x /opt/homebrew/bin/docker-buildx ]; then
+            mkdir -p "$docker_config/cli-plugins"
+            ln -sf /opt/homebrew/bin/docker-buildx "$docker_config/cli-plugins/docker-buildx"
+          fi
+      - name: Verify Docker engine
         run: docker info
       - name: Pull public base image
         run: docker pull python:3.11-slim
