@@ -469,6 +469,7 @@ class WarehouseDatasetAdapter:
         self.reference = reference
         self.row_limit = row_limit
         self._rows: list[dict[str, str]] | None = None
+        self.source_warning: str | None = None
         self._columns: list[str] | None = None
 
     def columns(self) -> list[str]:
@@ -487,8 +488,23 @@ class WarehouseDatasetAdapter:
 
     def rows(self) -> list[dict[str, str]]:
         if self._rows is None:
-            rows = self.connector.fetch_rows(self.reference, limit=max(self.row_limit, 0))
-            self._rows = [_stringify_row(row) for row in rows]
+            # Probe one extra row when the connector allows it. A provider may
+            # impose a tighter cap, in which case completeness is unknown.
+            limit = max(self.row_limit, 0)
+            settings = getattr(self.connector, "settings", self.connector)
+            cap = getattr(settings, "row_limit", None)
+            rows = self.connector.fetch_rows(self.reference, limit=limit + 1)
+            if len(rows) > limit:
+                self.source_warning = (
+                    f"Partial warehouse data. Results cover only {limit:,} loaded rows. "
+                    "The source contains more rows."
+                )
+            elif isinstance(cap, int) and len(rows) == cap:
+                self.source_warning = (
+                    f"Possible partial warehouse data. The connector reached its {cap:,}-row "
+                    "limit. Results may exclude additional rows."
+                )
+            self._rows = [_stringify_row(row) for row in rows[:limit]]
         return [dict(row) for row in self._rows]
 
     def aggregate_sum_by(self, group_column: str, value_column: str) -> dict[str, float]:

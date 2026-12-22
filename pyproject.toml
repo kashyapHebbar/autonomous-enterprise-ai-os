@@ -95,6 +95,7 @@ where = ["src"]
 addopts = "-q -p no:langsmith_plugin"
 pythonpath = ["src"]
 testpaths = ["tests"]
+markers = ["connector_sdks: requires the all-connectors extra"]
 
 [tool.ruff]
 line-length = 100

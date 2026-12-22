@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Body, HTTPException, status
+from fastapi import APIRouter, Body, HTTPException
 from pydantic import BaseModel, Field
 
 from aeai_os.api.auth import AdminUser, RunReader
@@ -43,7 +43,7 @@ def build_llm_router() -> APIRouter:
             )
         except LLMError as exc:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=422,
                 detail=str(exc),
             ) from exc
         return list_llm_providers_status(get_settings())

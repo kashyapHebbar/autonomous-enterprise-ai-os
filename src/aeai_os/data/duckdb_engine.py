@@ -7,13 +7,16 @@ sessions (`enable_external_access = false`, `lock_configuration = true`).
 
 from __future__ import annotations
 
+import heapq
 import math
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
 import duckdb
 
+from aeai_os.data.money import sql_amount_expr
 from aeai_os.data.profiling import (
     MISSING_MARKERS,
     CsvColumnProfile,
@@ -38,6 +41,7 @@ SUPPORTED_TABULAR_EXTENSIONS = {
 }
 
 OUT_OF_CORE_ROW_THRESHOLD = 25_000
+MAX_ANOMALY_DETAILS = 2_500
 
 
 def quote_ident(identifier: str) -> str:
@@ -506,16 +510,7 @@ def profile_tabular_dataset(path: str | Path) -> CsvDatasetProfile:
 
 def analyze_procurement_out_of_core(path: str | Path) -> dict[str, Any]:
     """Execute full procurement KPI, trend, forecast, and anomaly analysis in DuckDB SQL."""
-    from aeai_os.analytics.anomalies import (
-        MIN_ANOMALY_SCORE,
-        _combined_score,
-        _confidence,
-        _parse_date,
-        _recommended_action,
-        _result,
-        _severity,
-        _signal,
-    )
+    from aeai_os.analytics.anomalies import _result, score_transaction
     from aeai_os.analytics.forecasting import forecast_monthly_spend
     from aeai_os.analytics.kpis import (
         AnalyticsError,
@@ -527,7 +522,7 @@ def analyze_procurement_out_of_core(path: str | Path) -> dict[str, Any]:
         _resolve_columns,
         _savings_opportunities,
     )
-    from aeai_os.analytics.supplier_risk import build_supplier_risk_profiles
+    from aeai_os.analytics.supplier_risk import SupplierRiskTotals, profiles_from_totals
 
     conn, fieldnames = open_dataset_duckdb(path, lock_external_access=False)
     try:
@@ -539,20 +534,18 @@ def analyze_procurement_out_of_core(path: str | Path) -> dict[str, Any]:
                 "Dataset is missing required procurement columns: " + ", ".join(missing_required)
             )
 
-        preview_records = conn.execute("SELECT * FROM dataset LIMIT 50").fetchall()
-        sample_rows = [
-            {
-                col: "" if val is None else str(val).strip()
-                for col, val in zip(fieldnames, rec, strict=True)
-            }
-            for rec in preview_records
-        ]
-        currency = _detect_currency(resolved.get("amount"), sample_rows)
-        currency_symbol = _currency_symbol(currency)
-
         sup_col = quote_ident(resolved["supplier"])
         cat_col = quote_ident(resolved["category"])
         amt_col = quote_ident(resolved["amount"])
+        # Match the in-memory first currency symbol even when it appears late.
+        first_currency = conn.execute(
+            f"SELECT CAST({amt_col} AS VARCHAR) FROM dataset "
+            f"WHERE REGEXP_MATCHES(CAST({amt_col} AS VARCHAR), '[$£€₹¥]') LIMIT 1"
+        ).fetchone()
+        sample_rows = [{resolved["amount"]: first_currency[0]}] if first_currency else []
+        currency = _detect_currency(resolved["amount"], sample_rows)
+        currency_symbol = _currency_symbol(currency)
+
         date_expr = (
             f"NULLIF(TRIM(CAST({quote_ident(resolved['date'])} AS VARCHAR)), '')"
             if "date" in resolved
@@ -585,7 +578,7 @@ def analyze_procurement_out_of_core(path: str | Path) -> dict[str, Any]:
         date_miss = (
             sql_is_missing_expr(quote_ident(resolved["date"])) if "date" in resolved else "TRUE"
         )
-        amt_num = sql_clean_numeric_expr(amt_col)
+        amt_num = sql_amount_expr(amt_col)
 
         conn.execute(
             f"""
@@ -693,183 +686,104 @@ def analyze_procurement_out_of_core(path: str | Path) -> dict[str, Any]:
                     CASE WHEN v.raw_date IS NOT NULL
                         THEN COUNT(*) OVER (
                             PARTITION BY LOWER(v.supplier), LOWER(v.category),
-                            LOWER(v.raw_date), ROUND(v.amount, 2)
+                            LOWER(v.raw_date), ROUND_EVEN(v.amount, 4)
                         )
                         ELSE 0 END AS fp_cnt,
-                    CASE WHEN v.raw_date IS NOT NULL
-                        THEN COUNT(*) OVER (
-                            PARTITION BY v.supplier, v.category, LOWER(v.raw_date)
-                        )
-                        ELSE 0 END AS grp_cnt,
-                    CASE WHEN v.raw_date IS NOT NULL
-                        THEN SUM(v.amount) OVER (
-                            PARTITION BY v.supplier, v.category, LOWER(v.raw_date)
-                        )
-                        ELSE 0.0 END AS grp_sum,
-                    CASE WHEN v.raw_date IS NOT NULL
-                        THEN MAX(v.amount) OVER (
-                            PARTITION BY v.supplier, v.category, LOWER(v.raw_date)
-                        )
-                        ELSE 0.0 END AS grp_max,
-                    CASE WHEN v.raw_date IS NOT NULL
-                        THEN MIN(v.amount) OVER (
-                            PARTITION BY v.supplier, v.category, LOWER(v.raw_date)
-                        )
-                        ELSE 0.0 END AS grp_min
+                    COUNT(*) FILTER (WHERE amount > 0) OVER grp AS grp_cnt,
+                    SUM(amount) FILTER (WHERE amount > 0) OVER grp AS grp_sum,
+                    MAX(amount) FILTER (WHERE amount > 0) OVER grp AS grp_max,
+                    MIN(amount) FILTER (WHERE amount > 0) OVER grp AS grp_min,
+                    MEDIAN(amount) FILTER (WHERE amount > 0) OVER grp AS grp_med
                 FROM valid v
                 JOIN sup_stats s USING (supplier)
+                WINDOW grp AS (PARTITION BY v.supplier, v.category, LOWER(v.raw_date))
+            ),
+            scored_groups AS (
+                SELECT * EXCLUDE (grp_cnt, grp_sum, grp_max, grp_min, grp_med),
+                    raw_date IS NOT NULL AND grp_cnt >= 3 AND grp_max / grp_min <= 1.15
+                    AND grp_sum >= GREATEST({q3_sql} * 2, grp_med * 3) AS split_purchase
+                FROM enriched
             )
             SELECT *
-            FROM enriched
+            FROM scored_groups
             WHERE amount > {thresh_sql}
                OR inv_cnt > 1
                OR fp_cnt > 1
                OR (sup_cnt >= 3 AND sup_med > 0 AND amount >= sup_med * 3 AND amount > {q3_sql})
                OR (sup_cnt = 1 AND amount > {q3_sql})
-               OR (grp_cnt >= 3 AND grp_min > 0 AND grp_max < {q3_sql}
-                   AND grp_sum > {q3_sql} AND grp_max <= grp_min * 1.5)
-            ORDER BY amount DESC
-            LIMIT 2500
+               OR split_purchase
             """
-        ).fetchall()
+        )
 
-        anomalies: list[dict[str, Any]] = []
-        for rec in candidates:
-            (
-                r_num,
-                sup,
-                cat,
-                amt,
-                mth,
-                r_date,
-                inv_id,
-                dept,
-                appr,
-                sup_cnt,
-                sup_med,
-                inv_cnt,
-                fp_cnt,
-                grp_cnt,
-                grp_sum,
-                grp_max,
-                grp_min,
-            ) = rec
-            amount_val = float(amt)
-            row_dict = {
-                "row_number": int(r_num),
-                "supplier": str(sup),
-                "category": str(cat),
-                "amount": round(amount_val, 4),
-                "month": mth,
-                "date": r_date,
-                "invoice_id": inv_id,
-                "department": dept,
-                "approver": appr,
-            }
-            signals: list[dict[str, Any]] = []
-            if amount_val > amount_threshold:
-                signals.append(
-                    _signal(
-                        "amount_outlier",
-                        "Unusual transaction amount",
-                        45,
-                        f"Amount exceeds the robust IQR threshold of {amount_threshold:.2f}.",
-                    )
+        # Only the investigator detail list is bounded. Count every scored row,
+        # including rows too low in the final ranking to enter the heap.
+        best: list[tuple[int, float, int, dict[str, Any]]] = []
+        supplier_stats: dict[str, SupplierRiskTotals] = defaultdict(SupplierRiskTotals)
+        severities: Counter[str] = Counter()
+        exposure = outlier_spend = 0.0
+        outlier_count = 0
+        while batch := candidates.fetchmany(2048):
+            for rec in batch:
+                (
+                    number,
+                    supplier,
+                    category,
+                    amount,
+                    month,
+                    date,
+                    invoice,
+                    department,
+                    approver,
+                    sup_count,
+                    baseline,
+                    inv_count,
+                    fp_count,
+                    split,
+                ) = rec
+                item = score_transaction(
+                    dict(
+                        row_number=number,
+                        supplier=supplier,
+                        category=category,
+                        amount=amount,
+                        month=month,
+                        date=date,
+                        invoice_id=invoice,
+                        department=department,
+                        approver=approver,
+                    ),
+                    row_count=valid_rows,
+                    amount_threshold=amount_threshold,
+                    q3=q3,
+                    invoice_count=inv_count,
+                    fingerprint_count=fp_count,
+                    supplier_count=sup_count,
+                    supplier_baseline=baseline,
+                    split_purchase=split,
                 )
-            if inv_id and int(inv_cnt) > 1:
-                signals.append(
-                    _signal(
-                        "duplicate_invoice",
-                        "Duplicate invoice identifier",
-                        60,
-                        f"Invoice {str(inv_id).lower()} appears {int(inv_cnt)} times.",
-                    )
-                )
-            if r_date and int(fp_cnt) > 1:
-                signals.append(
-                    _signal(
-                        "duplicate_transaction",
-                        "Repeated transaction fingerprint",
-                        45,
-                        (
-                            "The same supplier, category, date, and amount appear "
-                            f"{int(fp_cnt)} times."
-                        ),
-                    )
-                )
-            if (
-                int(sup_cnt) >= 3
-                and float(sup_med or 0) > 0
-                and amount_val >= float(sup_med) * 3
-                and amount_val > q3
-            ):
-                signals.append(
-                    _signal(
-                        "supplier_amount_spike",
-                        "Supplier amount spike",
-                        30,
-                        (
-                            f"Amount is {amount_val / float(sup_med):.1f}x this supplier's "
-                            "median transaction."
-                        ),
-                    )
-                )
-            if (
-                q3 > 0
-                and int(grp_cnt) >= 3
-                and float(grp_min) > 0
-                and float(grp_max) < q3
-                and float(grp_sum) > q3
-                and float(grp_max) <= float(grp_min) * 1.5
-            ):
-                signals.append(
-                    _signal(
-                        "split_purchase_pattern",
-                        "Potential split purchase",
-                        35,
-                        "Three or more similar purchases share a supplier, category, and date.",
-                    )
-                )
-            parsed_dt = _parse_date(r_date)
-            if parsed_dt is not None and parsed_dt.weekday() >= 5:
-                signals.append(
-                    _signal(
-                        "weekend_activity",
-                        "Weekend transaction",
-                        12,
-                        f"Transaction date {parsed_dt.date().isoformat()} falls on a weekend.",
-                    )
-                )
-            if int(sup_cnt) == 1 and amount_val > q3 and valid_rows >= 4:
-                signals.append(
-                    _signal(
-                        "single_use_high_value_supplier",
-                        "High-value single-use supplier",
-                        20,
-                        (
-                            "Supplier appears once and the transaction is above the dataset's "
-                            "upper quartile."
-                        ),
-                    )
-                )
-            score = _combined_score(signals)
-            if score < MIN_ANOMALY_SCORE:
-                continue
-            anomalies.append(
-                {
-                    "id": f"anomaly-row-{int(r_num)}",
-                    **row_dict,
-                    "risk_score": score,
-                    "severity": _severity(score),
-                    "confidence": _confidence(row_dict, valid_rows, signals),
-                    "signals": signals,
-                    "reason": "; ".join(s["label"] for s in signals),
-                    "recommended_action": _recommended_action(score),
-                }
-            )
+                if item is None:
+                    continue
+                severities[item["severity"]] += 1
+                exposure += item["amount"]
+                supplier_stats[supplier].add(item)
+                if amount > amount_threshold:
+                    outlier_count += 1
+                    outlier_spend += item["amount"]
+                entry = (item["risk_score"], item["amount"], -number, item)
+                if len(best) < MAX_ANOMALY_DETAILS:
+                    heapq.heappush(best, entry)
+                else:
+                    heapq.heappushpop(best, entry)
 
-        anomalies.sort(key=lambda item: (-item["risk_score"], -item["amount"], item["row_number"]))
-        anomaly_result = _result(anomalies, amount_threshold)
+        anomalies = [entry[-1] for entry in sorted(best, reverse=True)]
+        anomaly_result = _result(
+            anomalies,
+            amount_threshold,
+            severity_counts=severities,
+            exposure=exposure,
+        )
+        anomaly_result["details_truncated"] = severities.total() > len(anomalies)
+        anomaly_result["detail_limit"] = MAX_ANOMALY_DETAILS
         outliers = [
             item
             for item in anomalies
@@ -878,18 +792,18 @@ def analyze_procurement_out_of_core(path: str | Path) -> dict[str, Any]:
         spend_by_supplier = _ranked_spend(supplier_totals, total_spend, "supplier")
         spend_by_category = _ranked_spend(category_totals, total_spend, "category")
         forecast = forecast_monthly_spend(spend_trend)
-        supplier_risks = build_supplier_risk_profiles(spend_by_supplier, anomalies)
+        supplier_risks = profiles_from_totals(spend_by_supplier, supplier_stats)
         missing_risks = _missing_data_risks(missing_counts, row_count, resolved)
         savings = _savings_opportunities(
             total_spend=total_spend,
             supplier_totals=supplier_totals,
-            outliers=outliers,
+            outlier_spend=outlier_spend if outlier_count else None,
         )
         insights = _build_insights(
             total_spend=total_spend,
             spend_by_supplier=spend_by_supplier,
             spend_by_category=spend_by_category,
-            outliers=outliers,
+            outlier_count=outlier_count,
             missing_risks=missing_risks,
             currency_symbol=currency_symbol,
         )
@@ -910,7 +824,7 @@ def analyze_procurement_out_of_core(path: str | Path) -> dict[str, Any]:
                 "average_transaction_value": (
                     round(total_spend / valid_rows, 4) if valid_rows else 0.0
                 ),
-                "outlier_count": len(outliers),
+                "outlier_count": outlier_count,
                 "anomaly_count": anomaly_result["summary"]["anomaly_count"],
                 "high_risk_count": (
                     anomaly_result["summary"]["critical_count"]

@@ -107,7 +107,7 @@ export default function SqlAnalystPanel({
         <div>
           <h2>DuckDB &amp; Governed SQL Studio</h2>
           <p>
-            Out-of-core analytical queries over 1M+ rows (CSV, Parquet, XLSX, Cloud &amp; Warehouses)
+            Query files and cloud snapshots, or up to 50,000 warehouse rows subject to connector limits.
             with live SSE streaming and a <code className="sota-mono">sqlglot</code> read-only AST gate.
           </p>
         </div>
@@ -335,7 +335,11 @@ function SqlResultCard({ item }: { item: SqlAnalystCalculation }) {
         {item.sql}
       </pre>
 
-      <p style={{ margin: 0, fontSize: 13.5, lineHeight: 1.5 }}>{item.answer}</p>
+      {item.source_warning ? (
+        <strong role="alert" style={{ lineHeight: 1.5 }}>{item.source_warning}</strong>
+      ) : (
+        <p style={{ margin: 0, fontSize: 13.5, lineHeight: 1.5 }}>{item.answer}</p>
+      )}
 
       {item.chart_kind !== 'table' && item.points.length > 0 && (
         <div style={{ width: '100%', height: 220 }}>

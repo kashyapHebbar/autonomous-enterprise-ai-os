@@ -99,6 +99,9 @@ class AnalyticsCodeAgent:
                 if analysis_plan.recipe == "procurement"
                 else analyze_generic_dataset(adapter, analysis_plan)
             )
+            if isinstance(adapter, WarehouseDatasetAdapter) and adapter.source_warning:
+                analysis["dataset"]["source_warning"] = adapter.source_warning
+                analysis["insights"].insert(0, adapter.source_warning)
             analysis.setdefault("analysis_type", analysis_plan.recipe)
             analysis.setdefault("analysis_plan", analysis_plan.model_dump())
             kpi_artifact_id = self._repository.next_artifact_id()

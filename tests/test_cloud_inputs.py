@@ -100,6 +100,7 @@ def test_cloud_import_denied_before_read(cloud_access, monkeypatch, tmp_path):
         assert client.get("/runs").json() == []
 
 
+@pytest.mark.connector_sdks
 def test_provider_read_arguments(monkeypatch, cloud_access):
     boto = pytest.importorskip("boto3")
     google = pytest.importorskip("google.cloud.storage")

@@ -280,9 +280,9 @@ class SQLAlchemyRunRepository:
                     if normalized_workflow is not None:
                         query = query.where(WorkflowJobModel.workflow_name == normalized_workflow)
                     candidate = session.scalars(
-                        query.order_by(WorkflowJobModel.created_at).with_for_update(
-                            skip_locked=True
-                        )
+                        query.order_by(WorkflowJobModel.created_at)
+                        .limit(1)
+                        .with_for_update(skip_locked=True)
                     ).first()
                     if candidate is None:
                         return None
@@ -344,7 +344,7 @@ class SQLAlchemyRunRepository:
         worker_id: str,
     ) -> WorkflowJobRecord:
         with self._session_factory() as session:
-            model = _get_workflow_job_model(session, job_id)
+            model = _get_workflow_job_model(session, job_id, for_update=True)
             _ensure_job_model_owned_by_worker(model, worker_id)
             now = utc_now()
             model.heartbeat_at = now
@@ -358,7 +358,7 @@ class SQLAlchemyRunRepository:
         worker_id: str | None = None,
     ) -> WorkflowJobRecord:
         with self._session_factory() as session:
-            model = _get_workflow_job_model(session, job_id)
+            model = _get_workflow_job_model(session, job_id, for_update=True)
             if WorkflowJobStatus(model.status) == WorkflowJobStatus.COMPLETED:
                 return _workflow_job_from_model(model)
             if worker_id is not None:
@@ -378,7 +378,7 @@ class SQLAlchemyRunRepository:
         worker_id: str | None = None,
     ) -> WorkflowJobRecord:
         with self._session_factory() as session:
-            model = _get_workflow_job_model(session, job_id)
+            model = _get_workflow_job_model(session, job_id, for_update=True)
             if worker_id is not None:
                 _ensure_job_model_owned_by_worker(model, worker_id)
             now = utc_now()
@@ -800,8 +800,10 @@ def _get_run_model(session: Session, run_id: str) -> RunModel:
     return model
 
 
-def _get_workflow_job_model(session: Session, job_id: str) -> WorkflowJobModel:
-    model = session.get(WorkflowJobModel, job_id)
+def _get_workflow_job_model(
+    session: Session, job_id: str, *, for_update: bool = False
+) -> WorkflowJobModel:
+    model = session.get(WorkflowJobModel, job_id, with_for_update=for_update)
     if model is None:
         raise WorkflowJobNotFoundError(f"Workflow job not found: {job_id}")
     return model

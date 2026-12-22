@@ -819,12 +819,11 @@ def build_runs_router(
             if event.node_id == "sql_analyst" and "sql_analyst_record" in event.payload
         ]
 
-    @router.post("/{run_id}/sql-analyst", response_model=SqlAnalystResponse)
-    def run_sql_analyst_query(
+    def _prepare_sql_analysis(
         run_id: str,
         request: SqlAnalystRequest,
         actor: RunWriter,
-    ) -> SqlAnalystResponse:
+    ) -> dict[str, Any]:
         run = _get_run_or_404(repository, run_id, actor)
         if run.status != RunStatus.COMPLETED:
             raise HTTPException(
@@ -873,45 +872,30 @@ def build_runs_router(
             if gateway is None:
                 raise HTTPException(status_code=503, detail="AI inference gateway not configured.")
 
-        query_id = f"sql_{uuid4().hex}"
-        try:
-            result, usage = execute_governed_sql_analysis(
-                question=request.question,
-                explicit_sql=request.sql,
-                preferred_chart_kind=request.chart_kind,
-                dataset_uri=dataset.uri,
-                dataset_metadata=dataset.metadata,
-                organization_id=actor.organization_id,
-                artifact_root=artifact_root,
-                gateway=gateway,
-                settings=settings,
-                query_id=query_id,
-                connector_registry=connector_registry,
-            )
-        except GovernedSqlValidationError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-        except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-        except LLMError as exc:
-            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        return dict(
+            question=request.question,
+            explicit_sql=request.sql,
+            preferred_chart_kind=request.chart_kind,
+            dataset_uri=dataset.uri,
+            dataset_metadata=dataset.metadata,
+            organization_id=actor.organization_id,
+            artifact_root=artifact_root,
+            gateway=gateway,
+            settings=settings,
+            query_id=f"sql_{uuid4().hex}",
+            connector_registry=connector_registry,
+        )
 
+    def _record_sql_analysis(
+        run_id: str,
+        options: dict[str, Any],
+        result: dict[str, Any],
+        usage: dict[str, Any],
+    ) -> SqlAnalystResponse:
+        gateway = options["gateway"]
         record = SqlAnalystResponse(
-            id=query_id,
-            mode=result["mode"],
-            question=result["question"],
-            sql=result["sql"],
-            rationale=result["rationale"],
-            answer=result["answer"],
-            chart_kind=result["chart_kind"],
-            chart_title=result["chart_title"],
-            columns=result["columns"],
-            rows=result["rows"],
-            points=result["points"],
-            row_count_returned=result["row_count_returned"],
-            dataset_row_count=result["dataset_row_count"],
-            execution_ms=result["execution_ms"],
-            engine=result["engine"],
-            limitations=result["limitations"],
+            id=options["query_id"],
+            **result,
             model=gateway.model if gateway is not None else None,
             estimated_cost_usd=float(usage.get("estimated_cost_usd", 0.0)),
             model_calls=int(usage.get("model_calls", 0)),
@@ -933,113 +917,34 @@ def build_runs_router(
         )
         return record
 
+    @router.post("/{run_id}/sql-analyst", response_model=SqlAnalystResponse)
+    def run_sql_analyst_query(
+        run_id: str,
+        request: SqlAnalystRequest,
+        actor: RunWriter,
+    ) -> SqlAnalystResponse:
+        options = _prepare_sql_analysis(run_id, request, actor)
+        try:
+            result, usage = execute_governed_sql_analysis(**options)
+        except (GovernedSqlValidationError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except LLMError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        return _record_sql_analysis(run_id, options, result, usage)
+
     @router.post("/{run_id}/sql-analyst/stream")
     def stream_sql_analyst_query(
         run_id: str,
         request: SqlAnalystRequest,
         actor: RunWriter,
     ) -> StreamingResponse:
-        run = _get_run_or_404(repository, run_id, actor)
-        if run.status != RunStatus.COMPLETED:
-            raise HTTPException(
-                status_code=409,
-                detail="Complete the workflow run before executing governed SQL queries.",
-            )
-        settings = get_settings()
-        has_explicit_sql = bool(request.sql and request.sql.strip())
-        if not has_explicit_sql and not settings.analyst_tools_enabled:
-            raise HTTPException(
-                status_code=409,
-                detail=(
-                    "AI Text-to-SQL is disabled. Enable AEAI_ANALYST_TOOLS_ENABLED "
-                    "or use Direct SQL."
-                ),
-            )
-        dataset = next(
-            (a for a in repository.list_artifacts(run_id) if a.type == ArtifactType.DATASET),
-            None,
-        )
-        if dataset is None:
-            raise HTTPException(status_code=422, detail="No dataset artifact is attached to run.")
-
-        gateway = None
-        if not has_explicit_sql:
-            is_local_override = bool(
-                request.provider and request.provider.strip().lower() in {"ollama", "vllm", "local"}
-            )
-            if not settings.llm_enabled and not is_local_override:
-                raise HTTPException(
-                    status_code=503,
-                    detail="LLM gateway is not enabled. Use Direct SQL or configure a provider.",
-                )
-            gw_kwargs: dict[str, Any] = {"settings": settings, "purpose": "briefing"}
-            if request.provider:
-                gw_kwargs["provider_override"] = request.provider
-            if request.model:
-                gw_kwargs["model_override"] = request.model
-            try:
-                gateway = build_llm_gateway(**gw_kwargs)
-            except LLMError as exc:
-                raise HTTPException(status_code=503, detail=str(exc)) from exc
-            if gateway is None:
-                raise HTTPException(status_code=503, detail="AI inference gateway not configured.")
-
-        query_id = f"sql_{uuid4().hex}"
+        options = _prepare_sql_analysis(run_id, request, actor)
 
         def event_stream():
             try:
-                for pkt in stream_governed_sql_analysis(
-                    question=request.question,
-                    explicit_sql=request.sql,
-                    preferred_chart_kind=request.chart_kind,
-                    dataset_uri=dataset.uri,
-                    dataset_metadata=dataset.metadata,
-                    organization_id=actor.organization_id,
-                    artifact_root=artifact_root,
-                    gateway=gateway,
-                    settings=settings,
-                    query_id=query_id,
-                    connector_registry=connector_registry,
-                ):
+                for pkt in stream_governed_sql_analysis(**options):
                     if pkt["type"] == "result":
-                        result = pkt["result"]
-                        usage = pkt["usage"]
-                        rec = SqlAnalystResponse(
-                            id=query_id,
-                            mode=result["mode"],
-                            question=result["question"],
-                            sql=result["sql"],
-                            rationale=result["rationale"],
-                            answer=result["answer"],
-                            chart_kind=result["chart_kind"],
-                            chart_title=result["chart_title"],
-                            columns=result["columns"],
-                            rows=result["rows"],
-                            points=result["points"],
-                            row_count_returned=result["row_count_returned"],
-                            dataset_row_count=result["dataset_row_count"],
-                            execution_ms=result["execution_ms"],
-                            engine=result["engine"],
-                            limitations=result["limitations"],
-                            model=gateway.model if gateway is not None else None,
-                            estimated_cost_usd=float(usage.get("estimated_cost_usd", 0.0)),
-                            model_calls=int(usage.get("model_calls", 0)),
-                            created_at=utc_now().isoformat(),
-                        )
-                        repository.add_event(
-                            AgentEventRecord(
-                                id=f"event_{uuid4().hex}",
-                                run_id=run_id,
-                                node_id="sql_analyst",
-                                event_type=AgentEventType.LOG,
-                                created_at=utc_now(),
-                                payload={
-                                    "message": "Streamed governed DuckDB SQL query completed.",
-                                    "sql_analyst_record": rec.model_dump(),
-                                    "sql_usage_summary": usage,
-                                },
-                            )
-                        )
+                        rec = _record_sql_analysis(run_id, options, pkt["result"], pkt["usage"])
                         done_pkt = json.dumps({"type": "complete", "record": rec.model_dump()})
                         yield f"data: {done_pkt}\n\n"
                     else:
