@@ -14,43 +14,39 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-          cache: pip
       - name: Install validation dependencies
-        run: python -m pip install -e ".[dev]"
+        run: |
+          /opt/homebrew/bin/python3.11 -m venv --clear "$RUNNER_TEMP/aeai-readiness"
+          python_bin="$RUNNER_TEMP/aeai-readiness/bin/python"
+          make install PYTHON="$python_bin"
+          echo "PYTHON=$python_bin" >> "$GITHUB_ENV"
       - name: Validate production package
         run: make production-validate
-      - name: Start release candidate
+      - name: Check release candidate headers and bounded load
         run: |
-          PYTHONPATH=src python -m uvicorn aeai_os.api.app:create_app \
-            --factory --host 127.0.0.1 --port 8000 > /tmp/aeai-readiness.log 2>&1 &
-          echo $! > /tmp/aeai-readiness.pid
-      - name: Wait for health
-        run: |
+          set -euo pipefail
+          mkdir -p artifacts/readiness
+          log=artifacts/readiness/uvicorn.log
+          PYTHONPATH=src "$PYTHON" -m uvicorn aeai_os.api.app:create_app \
+            --factory --host 127.0.0.1 --port 0 > "$log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
           for attempt in $(seq 1 30); do
-            curl -fsS http://127.0.0.1:8000/health && exit 0
+            kill -0 "$pid" 2>/dev/null || { cat "$log"; exit 1; }
+            url=$(sed -nE 's|.*Uvicorn running on (http://127[.]0[.]0[.]1:[0-9]+).*|\1/health|p' "$log")
+            if [ -n "$url" ] && curl -fsS "$url"; then
+              break
+            fi
             sleep 1
           done
-          cat /tmp/aeai-readiness.log
-          exit 1
-      - name: Validate security headers
-        run: >-
-          python scripts/production_readiness.py security
-          --url http://127.0.0.1:8000/health --allow-http
-      - name: Run bounded load gate
-        run: >-
-          python scripts/production_readiness.py load
-          --url http://127.0.0.1:8000/health
-          --requests 300 --concurrency 15
-          --max-error-rate 0 --max-p95-ms 500
-          --output artifacts/readiness/load.json
+          test -n "$url" || { cat "$log"; exit 1; }
+          "$PYTHON" scripts/production_readiness.py security --url "$url" --allow-http
+          "$PYTHON" scripts/production_readiness.py load --url "$url" \
+            --requests 300 --concurrency 15 --max-error-rate 0 --max-p95-ms 500 \
+            --output artifacts/readiness/load.json
       - name: Upload readiness evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: production-readiness-evidence
-          path: |
-            artifacts/readiness
-            /tmp/aeai-readiness.log
+          path: artifacts/readiness

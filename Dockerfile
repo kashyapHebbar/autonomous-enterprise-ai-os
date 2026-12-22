@@ -21,8 +21,11 @@ COPY examples ./examples
 COPY scripts ./scripts
 COPY --from=frontend-build /frontend/dist ./frontend/dist
 
-RUN python -m pip install --upgrade pip "setuptools>=83" "wheel>=0.46.2" \
+# Validate the installed dependencies, then remove pip and its vendored build tools.
+RUN python -m pip install --no-cache-dir --upgrade pip "setuptools>=83" "wheel>=0.46.2" \
     && python -m pip install --no-cache-dir -e ".[analysis,cloud-inputs,identity,observability,secrets,storage,warehouse]" \
+    && python -m pip check \
+    && python -m pip uninstall --yes pip \
     && groupadd --gid 10001 aeai \
     && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin aeai \
     && mkdir -p /app/artifacts /tmp/matplotlib \
