@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from aeai_os.analytics.kpis import _parse_month, _resolve_columns
+from aeai_os.data.money import normalized_amount
 
 
 class ScalingError(ValueError):
@@ -32,10 +33,9 @@ def _integer_setting(name: str, default: int, lower: int, upper: int) -> int:
 
 
 def _money(raw: Any) -> Decimal | None:
-    if raw is None or str(raw).strip().lower() in {"", "none", "na", "n/a", "null", "nan"}:
+    text = normalized_amount(raw)
+    if text is None:
         return None
-    text = str(raw).strip().replace(",", "")
-    text = text.translate(str.maketrans("", "", "$£€₹¥"))
     try:
         value = Decimal(text)
     except InvalidOperation:

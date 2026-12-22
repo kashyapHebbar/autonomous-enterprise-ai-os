@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -31,7 +32,22 @@ from aeai_os.runs.repository import InMemoryRunRepository
 from aeai_os.settings import AppSettings
 
 
+@pytest.mark.connector_sdks
 def test_all_cloud_and_warehouse_sdks_are_installed_and_exposed():
+    # Direct pytest runs in core-only environments may lack the optional SDKs.
+    # The dedicated connector target requires their installation.
+    if not os.environ.get("AEAI_REQUIRE_CONNECTOR_SDKS"):
+        for module in (
+            "boto3",
+            "google.cloud.storage",
+            "azure.storage.blob",
+            "azure.identity",
+            "snowflake.connector",
+            "pymysql",
+            "google.cloud.bigquery",
+            "databricks.sql",
+        ):
+            pytest.importorskip(module)
     client = TestClient(create_app())
 
     cloud_resp = client.get("/data-sources/cloud/providers")

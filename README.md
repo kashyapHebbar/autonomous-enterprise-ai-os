@@ -64,6 +64,11 @@ make smoke
 make test
 ```
 
+`make test` runs the core suite, including connector behavior with local fixtures.
+For the optional SDK checks, run `make install-connectors` followed by
+`make test-connectors` or `make test-all` for the complete suite. CI runs the
+core tests, connector SDK checks and frontend build separately.
+
 Build the React console with Node.js 22 or newer. The production build includes
 third-party notices at `/app/third-party-notices.txt`.
 
@@ -284,6 +289,12 @@ at least three monthly observations. Learned tenant-specific models should be en
 history and reviewer outcomes are available for time-based validation, drift monitoring, and
 false-positive measurement.
 
+Procurement analysis treats accounting parentheses as credits and excludes percentages
+and non-finite amounts. Above 25,000 rows, DuckDB computes statistics over the full
+loaded dataset. Risk totals and supplier profiles include all flagged transactions.
+The artifact retains the highest-ranked 2,500 anomaly details and indicates omitted
+details with `anomaly_intelligence.details_truncated`. Use the summary for total exposure.
+
 ## Dynamic Dataset Intelligence
 
 The primary `POST /runs/{run_id}/execute` route profiles the attached CSV or warehouse relation before
@@ -366,6 +377,13 @@ The run metadata and dataset artifact metadata both record `data_source_id`, `co
 `credential_profile_id` for auditability.
 
 ## Warehouse Dataset References
+
+Workflow analytics loads up to 10,000 warehouse rows by default. SQL Analyst loads
+up to 50,000, subject to lower connector limits. For capped inputs, check
+`dataset.source_warning` in the workflow analysis or `source_warning` in the SQL
+response. Aggregates describe the loaded rows only. The SQL output limit of 100
+rows is separate from these source limits. For complete results on larger tables,
+export a full file snapshot or aggregate in the warehouse first.
 
 The procurement workflow supports local CSV files, SQLite-backed warehouse references for offline
 tests and demos, and Snowflake-backed references when the optional warehouse dependency is installed

@@ -16,6 +16,8 @@ from typing import Any
 from urllib.parse import urlparse
 from uuid import uuid4
 
+from aeai_os.data.money import normalized_amount
+from aeai_os.data.profiling import is_missing_value
 from aeai_os.runs.models import AgentEventRecord
 from aeai_os.runs.repository import utc_now
 from aeai_os.schemas.enums import AgentEventType, ArtifactType
@@ -25,10 +27,9 @@ DEFAULT_MAX_ROWS = 5_000_000
 
 def _amount(value: Any) -> Decimal | None:
     """Match the current procurement engine's accepted monetary input forms."""
-    if value is None or str(value).strip().lower() in {"", "na", "n/a", "nan", "none", "null"}:
+    text = normalized_amount(value)
+    if text is None:
         return None
-    text = str(value).strip().replace(",", "")
-    text = text.translate(str.maketrans("", "", "$£€¥₹"))
     try:
         number = Decimal(text)
         return number if number.is_finite() else None
@@ -94,12 +95,10 @@ def stream_reconcile(
                 continue
             valid_amounts += 1
             exact_total += amount
-            supplier_totals[(row.get(raw_fields[supplier_name]) or "").strip() or "<missing>"] += (
-                amount
-            )
-            category_totals[(row.get(raw_fields[category_name]) or "").strip() or "<missing>"] += (
-                amount
-            )
+            supplier = (row.get(raw_fields[supplier_name]) or "").strip()
+            category = (row.get(raw_fields[category_name]) or "").strip()
+            supplier_totals["<missing>" if is_missing_value(supplier) else supplier] += amount
+            category_totals["<missing>" if is_missing_value(category) else category] += amount
     after = path.stat()
     if (before.st_size, before.st_mtime_ns, before.st_ino) != (
         after.st_size,

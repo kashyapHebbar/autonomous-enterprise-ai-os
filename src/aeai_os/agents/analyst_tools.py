@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 
 from aeai_os.agents.run_questions import ANSWER_SCHEMA, validate_grounded_answer
 from aeai_os.analytics.kpis import _parse_amount, _parse_month
+from aeai_os.data.money import sql_amount_expr
 from aeai_os.llm.budget import BudgetPolicy, llm_usage_scope
 from aeai_os.llm.gateway import LLMError, StructuredLLMGateway
 
@@ -182,7 +183,6 @@ def _load_run_aggregates_duckdb(
     from aeai_os.data.duckdb_engine import (
         open_dataset_duckdb,
         quote_ident,
-        sql_clean_numeric_expr,
         sql_month_expr,
     )
 
@@ -201,7 +201,7 @@ def _load_run_aggregates_duckdb(
         if isinstance(expected_count, int) and expected_count != observed_rows:
             raise ValueError("CSV row count changed since the workflow completed.")
 
-        amt_sql = sql_clean_numeric_expr(quote_ident(measure))
+        amt_sql = sql_amount_expr(quote_ident(measure))
 
         def _dim_expr(role: str) -> str:
             col_name = mapping.get(role)

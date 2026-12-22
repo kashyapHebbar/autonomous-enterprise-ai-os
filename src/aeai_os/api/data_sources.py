@@ -138,7 +138,7 @@ def build_data_sources_router(registry: DataSourceRegistry) -> APIRouter:
             ) from exc
         except ValueError as exc:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=422,
                 detail=str(exc),
             ) from exc
         return _source_to_response(source)

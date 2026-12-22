@@ -28,7 +28,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          python3.11 -m venv "$RUNNER_TEMP/aeai-ci-venv"
+          python3.11 -m venv --clear "$RUNNER_TEMP/aeai-ci-venv"
           echo "PYTHON=$RUNNER_TEMP/aeai-ci-venv/bin/python" >> "$GITHUB_ENV"
           "$RUNNER_TEMP/aeai-ci-venv/bin/python" -m pip install --upgrade pip
           make install PYTHON="$RUNNER_TEMP/aeai-ci-venv/bin/python"
@@ -53,3 +53,33 @@ jobs:
 
       - name: Production readiness validation
         run: make production-validate
+
+  connectors:
+    name: Connector SDK checks
+    runs-on: [self-hosted, macOS, ARM64, aeai-os]
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install optional connectors and run SDK tests
+        run: |
+          export PATH="/opt/homebrew/bin:$PATH"
+          python3.11 -m venv --clear "$RUNNER_TEMP/aeai-connectors-venv"
+          export PYTHON="$RUNNER_TEMP/aeai-connectors-venv/bin/python"
+          make install-connectors
+          make test-connectors
+
+  frontend:
+    name: React production build
+    runs-on: [self-hosted, macOS, ARM64, aeai-os]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+        working-directory: frontend
+      - run: npm run build
+        working-directory: frontend

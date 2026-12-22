@@ -33,6 +33,7 @@ def detect_procurement_anomalies(rows: list[dict[str, Any]]) -> dict[str, Any]:
         if date:
             split_groups[(supplier, str(row.get("category") or "<missing>"), date)].append(row)
 
+    baselines = {name: median(values) for name, values in supplier_amounts.items()}
     split_rows = {
         int(row["row_number"])
         for group in split_groups.values()
@@ -42,115 +43,148 @@ def detect_procurement_anomalies(rows: list[dict[str, Any]]) -> dict[str, Any]:
 
     anomalies: list[dict[str, Any]] = []
     for row in rows:
-        signals: list[dict[str, Any]] = []
-        amount = float(row["amount"])
         supplier = str(row.get("supplier") or "<missing>")
-        invoice_id = _normalized(row.get("invoice_id"))
-
-        if amount > amount_threshold:
-            signals.append(
-                _signal(
-                    "amount_outlier",
-                    "Unusual transaction amount",
-                    45,
-                    f"Amount exceeds the robust IQR threshold of {amount_threshold:.2f}.",
-                )
-            )
-        if invoice_id and invoice_counts[invoice_id] > 1:
-            signals.append(
-                _signal(
-                    "duplicate_invoice",
-                    "Duplicate invoice identifier",
-                    60,
-                    f"Invoice {invoice_id} appears {invoice_counts[invoice_id]} times.",
-                )
-            )
-        fingerprint_count = transaction_counts[_transaction_fingerprint(row)]
-        if fingerprint_count > 1 and _normalized(row.get("date")):
-            signals.append(
-                _signal(
-                    "duplicate_transaction",
-                    "Repeated transaction fingerprint",
-                    45,
-                    (
-                        "The same supplier, category, date, and amount appear "
-                        f"{fingerprint_count} times."
-                    ),
-                )
-            )
-        supplier_baseline = median(supplier_amounts[supplier])
-        if (
-            len(supplier_amounts[supplier]) >= 3
-            and supplier_baseline > 0
-            and amount >= supplier_baseline * 3
-            and amount > q3
-        ):
-            signals.append(
-                _signal(
-                    "supplier_amount_spike",
-                    "Supplier amount spike",
-                    30,
-                    (
-                        f"Amount is {amount / supplier_baseline:.1f}x this supplier's "
-                        "median transaction."
-                    ),
-                )
-            )
-        if int(row["row_number"]) in split_rows:
-            signals.append(
-                _signal(
-                    "split_purchase_pattern",
-                    "Potential split purchase",
-                    35,
-                    "Three or more similar purchases share a supplier, category, and date.",
-                )
-            )
-        parsed_date = _parse_date(row.get("date"))
-        if parsed_date is not None and parsed_date.weekday() >= 5:
-            signals.append(
-                _signal(
-                    "weekend_activity",
-                    "Weekend transaction",
-                    12,
-                    f"Transaction date {parsed_date.date().isoformat()} falls on a weekend.",
-                )
-            )
-        if supplier_counts[supplier] == 1 and amount > q3 and len(rows) >= 4:
-            signals.append(
-                _signal(
-                    "single_use_high_value_supplier",
-                    "High-value single-use supplier",
-                    20,
-                    (
-                        "Supplier appears once and the transaction is above the dataset's "
-                        "upper quartile."
-                    ),
-                )
-            )
-
-        score = _combined_score(signals)
-        if score < MIN_ANOMALY_SCORE:
-            continue
-        anomalies.append(
-            {
-                "id": f"anomaly-row-{row['row_number']}",
-                **row,
-                "amount": round(amount, 4),
-                "risk_score": score,
-                "severity": _severity(score),
-                "confidence": _confidence(row, len(rows), signals),
-                "signals": signals,
-                "reason": "; ".join(signal["label"] for signal in signals),
-                "recommended_action": _recommended_action(score),
-            }
+        item = score_transaction(
+            row,
+            row_count=len(rows),
+            amount_threshold=amount_threshold,
+            q3=q3,
+            invoice_count=invoice_counts[_normalized(row.get("invoice_id"))],
+            fingerprint_count=transaction_counts[_transaction_fingerprint(row)],
+            supplier_count=supplier_counts[supplier],
+            supplier_baseline=baselines[supplier],
+            split_purchase=int(row["row_number"]) in split_rows,
         )
+        if item is not None:
+            anomalies.append(item)
 
     anomalies.sort(key=lambda item: (-item["risk_score"], -item["amount"], item["row_number"]))
     return _result(anomalies, amount_threshold)
 
 
-def _result(anomalies: list[dict[str, Any]], amount_threshold: float) -> dict[str, Any]:
-    severity_counts = Counter(item["severity"] for item in anomalies)
+def score_transaction(
+    row: dict[str, Any],
+    *,
+    row_count: int,
+    amount_threshold: float,
+    q3: float,
+    invoice_count: int,
+    fingerprint_count: int,
+    supplier_count: int,
+    supplier_baseline: float,
+    split_purchase: bool,
+) -> dict[str, Any] | None:
+    """Apply the same risk rules to in-memory and DuckDB window statistics."""
+    signals: list[dict[str, Any]] = []
+    amount = float(row["amount"])
+    invoice_id = _normalized(row.get("invoice_id"))
+
+    if amount > amount_threshold:
+        signals.append(
+            _signal(
+                "amount_outlier",
+                "Unusual transaction amount",
+                45,
+                f"Amount exceeds the robust IQR threshold of {amount_threshold:.2f}.",
+            )
+        )
+    if invoice_id and invoice_count > 1:
+        signals.append(
+            _signal(
+                "duplicate_invoice",
+                "Duplicate invoice identifier",
+                60,
+                f"Invoice {invoice_id} appears {invoice_count} times.",
+            )
+        )
+    if fingerprint_count > 1 and _normalized(row.get("date")):
+        signals.append(
+            _signal(
+                "duplicate_transaction",
+                "Repeated transaction fingerprint",
+                45,
+                (
+                    "The same supplier, category, date, and amount appear "
+                    f"{fingerprint_count} times."
+                ),
+            )
+        )
+    if (
+        supplier_count >= 3
+        and supplier_baseline > 0
+        and amount >= supplier_baseline * 3
+        and amount > q3
+    ):
+        signals.append(
+            _signal(
+                "supplier_amount_spike",
+                "Supplier amount spike",
+                30,
+                (
+                    f"Amount is {amount / supplier_baseline:.1f}x this supplier's "
+                    "median transaction."
+                ),
+            )
+        )
+    if split_purchase:
+        signals.append(
+            _signal(
+                "split_purchase_pattern",
+                "Potential split purchase",
+                35,
+                "Three or more similar purchases share a supplier, category, and date.",
+            )
+        )
+    parsed_date = _parse_date(row.get("date"))
+    if parsed_date is not None and parsed_date.weekday() >= 5:
+        signals.append(
+            _signal(
+                "weekend_activity",
+                "Weekend transaction",
+                12,
+                f"Transaction date {parsed_date.date().isoformat()} falls on a weekend.",
+            )
+        )
+    if supplier_count == 1 and amount > q3 and row_count >= 4:
+        signals.append(
+            _signal(
+                "single_use_high_value_supplier",
+                "High-value single-use supplier",
+                20,
+                (
+                    "Supplier appears once and the transaction is above the dataset's "
+                    "upper quartile."
+                ),
+            )
+        )
+
+    score = _combined_score(signals)
+    if score < MIN_ANOMALY_SCORE:
+        return None
+    return {
+        "id": f"anomaly-row-{row['row_number']}",
+        **row,
+        "amount": round(amount, 4),
+        "risk_score": score,
+        "severity": _severity(score),
+        "confidence": _confidence(row, row_count, signals),
+        "signals": signals,
+        "reason": "; ".join(signal["label"] for signal in signals),
+        "recommended_action": _recommended_action(score),
+    }
+
+
+def _result(
+    anomalies: list[dict[str, Any]],
+    amount_threshold: float,
+    *,
+    severity_counts: Counter[str] | None = None,
+    exposure: float | None = None,
+) -> dict[str, Any]:
+    if severity_counts is None:
+        severity_counts = Counter(item["severity"] for item in anomalies)
+    if exposure is None:
+        exposure = sum(float(item["amount"]) for item in anomalies)
     return {
         "model": {
             "name": "explainable-procurement-risk",
@@ -162,11 +196,11 @@ def _result(anomalies: list[dict[str, Any]], amount_threshold: float) -> dict[st
             ),
         },
         "summary": {
-            "anomaly_count": len(anomalies),
+            "anomaly_count": severity_counts.total(),
             "critical_count": severity_counts["critical"],
             "high_risk_count": severity_counts["high"],
             "medium_risk_count": severity_counts["medium"],
-            "risk_exposure": round(sum(float(item["amount"]) for item in anomalies), 4),
+            "risk_exposure": round(exposure, 4),
         },
         "anomalies": anomalies,
     }

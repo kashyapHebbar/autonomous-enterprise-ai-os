@@ -161,7 +161,7 @@ def build_connectors_router(
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
         except ConnectorInstallationError as exc:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=422,
                 detail=str(exc),
             ) from exc
         return _installation_to_response(installation)
@@ -210,9 +210,7 @@ def build_connectors_router(
         except ConnectorInstallationNotFoundError as exc:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
         except ConnectorInstallationError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
-            ) from exc
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         return ConnectorBrowseResponse(
             installation_id=result.installation_id,
             connector_id=result.connector_id,
@@ -235,9 +233,7 @@ def build_connectors_router(
         except ConnectorInstallationNotFoundError as exc:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
         except (ConnectorInstallationError, OSError, ValueError) as exc:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
-            ) from exc
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         return ConnectorPreviewResponse(
             installation_id=preview.installation_id,
             connector_id=preview.connector_id,
@@ -291,9 +287,7 @@ def build_connectors_router(
                 },
             ) from exc
         except (ConnectorInstallationError, OSError, ValueError) as exc:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
-            ) from exc
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         return {
             "id": source.id,
             "name": source.name,

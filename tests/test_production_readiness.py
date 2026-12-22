@@ -37,6 +37,38 @@ def test_load_gate_calculates_thresholds(monkeypatch):
     assert result.passed is True
 
 
+@pytest.mark.parametrize(("status", "exit_code"), [(200, 0), (503, 1)])
+def test_load_summary_preserves_report_and_gate(monkeypatch, tmp_path, status, exit_code):
+    observation = production_readiness.RequestObservation(status, 42)
+    monkeypatch.setattr(production_readiness, "_observe_request", lambda *args: observation)
+    report = tmp_path / "load.json"
+    summary = tmp_path / "summary.md"
+    summary.write_text("Previous results\n", encoding="utf-8")
+
+    result = production_readiness.main(
+        [
+            "load",
+            "--url",
+            "http://127.0.0.1/health",
+            "--requests",
+            "1",
+            "--max-error-rate",
+            "0",
+            "--output",
+            str(report),
+            "--summary",
+            str(summary),
+        ]
+    )
+
+    assert result == exit_code
+    payload = json.loads(report.read_text(encoding="utf-8"))
+    assert payload["passed"] is (exit_code == 0)
+    markdown = summary.read_text(encoding="utf-8")
+    assert markdown.startswith("Previous results\n")
+    assert json.loads(markdown.split("```json\n")[1].split("```")[0]) == payload
+
+
 def test_security_gate_requires_expected_headers(monkeypatch):
     class Response:
         status = 200

@@ -166,6 +166,7 @@ def main(argv: list[str] | None = None) -> int:
     load.add_argument("--max-p95-ms", type=float, default=500)
     load.add_argument("--bearer-token", default="")
     load.add_argument("--output", type=Path)
+    load.add_argument("--summary", type=Path, help="Append the load report to a Markdown file.")
 
     security = subparsers.add_parser("security", help="Validate public HTTP protections.")
     security.add_argument("--url", required=True)
@@ -200,6 +201,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(payload + "\n", encoding="utf-8")
+    if args.summary:
+        with args.summary.open("a", encoding="utf-8") as summary:
+            summary.write(f"## Readiness load test\n\n```json\n{payload}\n```\n")
     return 0 if result.passed else 1
 
 

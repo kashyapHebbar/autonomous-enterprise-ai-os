@@ -307,6 +307,7 @@ export interface SqlAnalystCalculation {
   points: Array<{ label: string; value: number }>;
   row_count_returned: number;
   dataset_row_count: number;
+  source_warning?: string | null;
   execution_ms: number;
   engine: string;
   limitations: string[];
