@@ -28,25 +28,25 @@ jobs:
           mkdir -p artifacts/readiness
           log=artifacts/readiness/uvicorn.log
           PYTHONPATH=src "$PYTHON" -m uvicorn aeai_os.api.app:create_app \
-            --factory --host 127.0.0.1 --port 0 > "$log" 2>&1 &
+            --factory --host 127.0.0.1 --port 0 --no-access-log > "$log" 2>&1 &
           pid=$!
-          trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
+          cleanup() {
+            kill "$pid" 2>/dev/null || true
+            wait "$pid" 2>/dev/null || true
+            cat "$log"
+          }
+          trap cleanup EXIT
           for attempt in $(seq 1 30); do
-            kill -0 "$pid" 2>/dev/null || { cat "$log"; exit 1; }
+            kill -0 "$pid" 2>/dev/null || exit 1
             url=$(sed -nE 's|.*Uvicorn running on (http://127[.]0[.]0[.]1:[0-9]+).*|\1/health|p' "$log")
             if [ -n "$url" ] && curl -fsS "$url"; then
               break
             fi
+            url=""
             sleep 1
           done
-          test -n "$url" || { cat "$log"; exit 1; }
+          test -n "$url"
           "$PYTHON" scripts/production_readiness.py security --url "$url" --allow-http
           "$PYTHON" scripts/production_readiness.py load --url "$url" \
             --requests 300 --concurrency 15 --max-error-rate 0 --max-p95-ms 500 \
-            --output artifacts/readiness/load.json
-      - name: Upload readiness evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: production-readiness-evidence
-          path: artifacts/readiness
+            --output artifacts/readiness/load.json --summary "$GITHUB_STEP_SUMMARY"

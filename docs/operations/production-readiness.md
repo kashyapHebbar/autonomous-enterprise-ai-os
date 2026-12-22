@@ -33,6 +33,11 @@ python scripts/production_readiness.py load \
   --output artifacts/readiness/load.json
 ```
 
+The Production Readiness workflow runs 300 requests against a local release candidate.
+Its Actions job summary includes the full JSON load report, even when a threshold fails.
+The job log records header validation and server diagnostics. Link the run in the release
+record and keep the separate staging results with it.
+
 ## Soak Test
 
 Keep the release candidate in staging for at least 24 hours under representative scheduled traffic.
