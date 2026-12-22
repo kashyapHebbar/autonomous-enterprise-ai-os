@@ -1,9 +1,5 @@
 name: Security
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 on:
   pull_request:
   push:
@@ -17,23 +13,14 @@ permissions:
   contents: read
   security-events: write
 
-# Run pull request code on isolated hosted machines. Other events retain
-# the existing ARM64 runner and its locally provisioned tools.
 jobs:
   dependency-audit:
-    runs-on: >-
-      ${{ github.event_name == 'pull_request' && 'ubuntu-latest' ||
-          fromJSON('["self-hosted","macOS","ARM64","aeai-os"]') }}
+    runs-on: [self-hosted, macOS, ARM64, aeai-os]
     steps:
       - name: Prefer native ARM64 tools
-        if: runner.os == 'macOS'
         run: echo "/opt/homebrew/bin" >> "$GITHUB_PATH"
 
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        if: runner.os == 'Linux'
-        with:
-          python-version: '3.11'
       - name: Audit Python dependencies
         run: |
           python3.11 -m venv --clear "$RUNNER_TEMP/aeai-security-audit"
@@ -42,12 +29,9 @@ jobs:
           "$RUNNER_TEMP/aeai-security-audit/bin/python" -m pip_audit --skip-editable
 
   codeql:
-    runs-on: >-
-      ${{ github.event_name == 'pull_request' && 'ubuntu-latest' ||
-          fromJSON('["self-hosted","macOS","ARM64","aeai-os"]') }}
+    runs-on: [self-hosted, macOS, ARM64, aeai-os]
     steps:
       - name: Prefer native ARM64 tools
-        if: runner.os == 'macOS'
         run: echo "/opt/homebrew/bin" >> "$GITHUB_PATH"
 
       - uses: actions/checkout@v4
@@ -57,12 +41,9 @@ jobs:
       - uses: github/codeql-action/analyze@v4
 
   filesystem-and-iac:
-    runs-on: >-
-      ${{ github.event_name == 'pull_request' && 'ubuntu-latest' ||
-          fromJSON('["self-hosted","macOS","ARM64","aeai-os"]') }}
+    runs-on: [self-hosted, macOS, ARM64, aeai-os]
     steps:
       - name: Prefer native ARM64 tools
-        if: runner.os == 'macOS'
         run: echo "/opt/homebrew/bin" >> "$GITHUB_PATH"
 
       - uses: actions/checkout@v4
@@ -85,12 +66,9 @@ jobs:
           exit-code: "1"
 
   container:
-    runs-on: >-
-      ${{ github.event_name == 'pull_request' && 'ubuntu-latest' ||
-          fromJSON('["self-hosted","macOS","ARM64","aeai-os"]') }}
+    runs-on: [self-hosted, macOS, ARM64, aeai-os]
     steps:
       - name: Prefer native ARM64 tools
-        if: runner.os == 'macOS'
         run: echo "/opt/homebrew/bin" >> "$GITHUB_PATH"
 
       - uses: actions/checkout@v4
@@ -100,7 +78,7 @@ jobs:
           mkdir -p "$docker_config"
           printf '%s\n' '{}' > "$docker_config/config.json"
           printf 'DOCKER_CONFIG=%s\n' "$docker_config" >> "$GITHUB_ENV"
-      - name: Verify Docker engine
+      - name: Verify Docker Desktop
         run: docker info
       - name: Pull public base image
         run: docker pull python:3.11-slim

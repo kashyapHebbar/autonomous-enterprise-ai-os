@@ -1,9 +1,5 @@
 name: CI
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 on:
   pull_request:
   push:
@@ -14,28 +10,19 @@ on:
 permissions:
   contents: read
 
-# Run pull request code on isolated hosted machines. Other events retain
-# the existing ARM64 runner and its locally provisioned tools.
 jobs:
   validation:
     name: Lint, test, smoke, demo, and manifests
-    runs-on: >-
-      ${{ github.event_name == 'pull_request' && 'ubuntu-latest' ||
-          fromJSON('["self-hosted","macOS","ARM64","aeai-os"]') }}
+    runs-on: [self-hosted, macOS, ARM64, aeai-os]
     timeout-minutes: 20
 
     steps:
       - name: Prefer native ARM64 tools
-        if: runner.os == 'macOS'
         run: echo "/opt/homebrew/bin" >> "$GITHUB_PATH"
 
       - name: Check out repository
         uses: actions/checkout@v4
 
-      - uses: actions/setup-python@v5
-        if: runner.os == 'Linux'
-        with:
-          python-version: '3.11'
       - name: Verify Python
         run: python3.11 --version
 
@@ -69,21 +56,13 @@ jobs:
 
   connectors:
     name: Connector SDK checks
-    runs-on: >-
-      ${{ github.event_name == 'pull_request' && 'ubuntu-latest' ||
-          fromJSON('["self-hosted","macOS","ARM64","aeai-os"]') }}
+    runs-on: [self-hosted, macOS, ARM64, aeai-os]
     timeout-minutes: 20
     steps:
-      - name: Prefer native ARM64 tools
-        if: runner.os == 'macOS'
-        run: echo "/opt/homebrew/bin" >> "$GITHUB_PATH"
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        if: runner.os == 'Linux'
-        with:
-          python-version: '3.11'
       - name: Install optional connectors and run SDK tests
         run: |
+          export PATH="/opt/homebrew/bin:$PATH"
           python3.11 -m venv --clear "$RUNNER_TEMP/aeai-connectors-venv"
           export PYTHON="$RUNNER_TEMP/aeai-connectors-venv/bin/python"
           make install-connectors
@@ -91,9 +70,7 @@ jobs:
 
   frontend:
     name: React production build
-    runs-on: >-
-      ${{ github.event_name == 'pull_request' && 'ubuntu-latest' ||
-          fromJSON('["self-hosted","macOS","ARM64","aeai-os"]') }}
+    runs-on: [self-hosted, macOS, ARM64, aeai-os]
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
