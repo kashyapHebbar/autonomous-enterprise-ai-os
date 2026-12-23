@@ -20,7 +20,7 @@ jobs:
       - name: Prefer native ARM64 tools
         run: echo "/opt/homebrew/bin" >> "$GITHUB_PATH"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Audit Python dependencies
         run: |
           python3.11 -m venv --clear "$RUNNER_TEMP/aeai-security-audit"
@@ -34,7 +34,7 @@ jobs:
       - name: Prefer native ARM64 tools
         run: echo "/opt/homebrew/bin" >> "$GITHUB_PATH"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: github/codeql-action/init@v4
         with:
           languages: python
@@ -46,7 +46,7 @@ jobs:
       - name: Prefer native ARM64 tools
         run: echo "/opt/homebrew/bin" >> "$GITHUB_PATH"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Use anonymous registry access for public scan databases
         run: |
           docker_config="$RUNNER_TEMP/aeai-trivy-config"
@@ -77,7 +77,7 @@ jobs:
       - name: Prefer native ARM64 tools
         run: echo "/opt/homebrew/bin" >> "$GITHUB_PATH"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Configure non-interactive Docker access
         run: |
           docker_config="$RUNNER_TEMP/aeai-docker-config"
