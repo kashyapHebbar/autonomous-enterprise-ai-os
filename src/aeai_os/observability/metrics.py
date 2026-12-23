@@ -10,14 +10,26 @@ from aeai_os.schemas.enums import ArtifactType, RunStatus, WorkflowJobStatus
 if TYPE_CHECKING:
     from aeai_os.runs.models import GraphNodeRecord, RunRecord, WorkflowJobRecord
     from aeai_os.runs.repository import InMemoryRunRepository
+    from aeai_os.security.auth import AuthenticatedUser
 
 RUN_DURATION_BUCKETS = (1, 5, 15, 30, 60, 120, 300, 600, 1800)
 WORKFLOW_JOB_DURATION_BUCKETS = (1, 5, 15, 30, 60, 120, 300, 600)
 AGENT_NODE_DURATION_BUCKETS = (0.1, 0.5, 1, 2.5, 5, 10, 30, 60, 120)
 
 
-def render_prometheus_metrics(repository: InMemoryRunRepository) -> str:
+def render_prometheus_metrics(
+    repository: InMemoryRunRepository, user: AuthenticatedUser | None = None
+) -> str:
     runs = repository.list_runs()
+    if user is not None:
+        runs = [
+            r
+            for r in runs
+            if user.can_access(
+                r.metadata.get("organization_id", "local-org"),
+                r.metadata.get("workspace_id", "default"),
+            )
+        ]
     status_counts = Counter(run.status.value for run in runs)
     workflow_job_counts: Counter[tuple[str, str]] = Counter()
     total_artifacts = 0
@@ -126,7 +138,7 @@ def render_prometheus_metrics(repository: InMemoryRunRepository) -> str:
 
     for (agent, status), count in sorted(node_counts.items()):
         lines.append(
-            'aeai_agent_node_executions_total{'
+            "aeai_agent_node_executions_total{"
             f'agent="{_escape_label(agent)}",status="{_escape_label(status)}"'
             f"}} {count}"
         )
@@ -236,9 +248,9 @@ def _histogram_lines(
     for bucket in sorted_buckets:
         count = sum(1 for value in observations if value <= bucket)
         lines.append(
-            f'{name}_bucket{_label_suffix(labels, {"le": _format_number(bucket)})} {count}'
+            f"{name}_bucket{_label_suffix(labels, {'le': _format_number(bucket)})} {count}"
         )
-    lines.append(f'{name}_bucket{_label_suffix(labels, {"le": "+Inf"})} {len(observations)}')
+    lines.append(f"{name}_bucket{_label_suffix(labels, {'le': '+Inf'})} {len(observations)}")
     lines.append(f"{name}_sum{_label_suffix(labels)} {sum(observations):.6f}")
     lines.append(f"{name}_count{_label_suffix(labels)} {len(observations)}")
     return lines
@@ -251,10 +263,7 @@ def _label_suffix(
     merged = {**(labels or {}), **(extra or {})}
     if not merged:
         return ""
-    items = ",".join(
-        f'{key}="{_escape_label(value)}"'
-        for key, value in sorted(merged.items())
-    )
+    items = ",".join(f'{key}="{_escape_label(value)}"' for key, value in sorted(merged.items()))
     return "{" + items + "}"
 
 

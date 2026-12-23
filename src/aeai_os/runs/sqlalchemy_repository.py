@@ -3,10 +3,11 @@ from __future__ import annotations
 from copy import deepcopy
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from threading import Lock
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import Engine, create_engine, delete, select
+from sqlalchemy import Engine, create_engine, delete, event, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from aeai_os.observability.langsmith_tracking import (
@@ -62,6 +63,12 @@ class SQLAlchemyRunRepository:
 
     def __init__(self, session_factory: sessionmaker[Session]) -> None:
         self._session_factory = session_factory
+        self._claim_lock = Lock()
+
+    @property
+    def engine(self) -> Engine:
+        """Share the configured pool with the transactional domain stores."""
+        return self._session_factory.kw["bind"]
 
     @classmethod
     def from_engine(
@@ -81,7 +88,30 @@ class SQLAlchemyRunRepository:
         *,
         create_schema: bool = False,
     ) -> SQLAlchemyRunRepository:
-        return cls.from_engine(create_engine(database_url), create_schema=create_schema)
+        is_sqlite = database_url.strip().lower().startswith("sqlite")
+        engine = (
+            create_engine(
+                database_url,
+                connect_args={"check_same_thread": False, "timeout": 30},
+            )
+            if is_sqlite
+            else create_engine(database_url, pool_pre_ping=True, hide_parameters=True)
+        )
+        if is_sqlite:
+
+            @event.listens_for(engine, "connect")
+            def _configure_sqlite_concurrency(
+                dbapi_connection: Any, _connection_record: Any
+            ) -> None:
+                cursor = dbapi_connection.cursor()
+                try:
+                    cursor.execute("PRAGMA journal_mode=WAL")
+                    cursor.execute("PRAGMA busy_timeout=30000")
+                    cursor.execute("PRAGMA synchronous=NORMAL")
+                finally:
+                    cursor.close()
+
+        return cls.from_engine(engine, create_schema=create_schema)
 
     def create_run(
         self,
@@ -136,9 +166,7 @@ class SQLAlchemyRunRepository:
             session.add_all(_artifact_to_model(artifact) for artifact in artifacts or [])
             session.add_all(_graph_node_to_model(node) for node in graph_nodes or [])
             session.add_all(_event_to_model(event) for event in events or [])
-            session.add_all(
-                _evaluation_to_model(evaluation) for evaluation in evaluations or []
-            )
+            session.add_all(_evaluation_to_model(evaluation) for evaluation in evaluations or [])
             session.add_all(_workflow_job_to_model(job) for job in workflow_jobs or [])
             if checkpoint is not None:
                 session.add(_checkpoint_to_model(checkpoint))
@@ -243,32 +271,51 @@ class SQLAlchemyRunRepository:
         stale_after_seconds: int | None = None,
     ) -> WorkflowJobRecord | None:
         normalized_workflow = workflow_name.strip() if workflow_name else None
-        if stale_after_seconds is not None:
-            self.recover_timed_out_workflow_jobs(
-                timeout_seconds=stale_after_seconds,
-                workflow_name=normalized_workflow,
-            )
-        with self._session_factory() as session:
-            query = select(WorkflowJobModel).where(
-                WorkflowJobModel.status == WorkflowJobStatus.QUEUED.value
-            )
-            if normalized_workflow is not None:
-                query = query.where(WorkflowJobModel.workflow_name == normalized_workflow)
-            model = session.scalars(
-                query.order_by(WorkflowJobModel.created_at).with_for_update(skip_locked=True)
-            ).first()
-            if model is None:
-                return None
+        with self._claim_lock:
+            if stale_after_seconds is not None:
+                self.recover_timed_out_workflow_jobs(
+                    timeout_seconds=stale_after_seconds,
+                    workflow_name=normalized_workflow,
+                )
+            for _ in range(8):
+                with self._session_factory() as session:
+                    query = select(WorkflowJobModel).where(
+                        WorkflowJobModel.status == WorkflowJobStatus.QUEUED.value
+                    )
+                    if normalized_workflow is not None:
+                        query = query.where(WorkflowJobModel.workflow_name == normalized_workflow)
+                    candidate = session.scalars(
+                        query.order_by(WorkflowJobModel.created_at)
+                        .limit(1)
+                        .with_for_update(skip_locked=True)
+                    ).first()
+                    if candidate is None:
+                        return None
 
-            now = utc_now()
-            model.status = WorkflowJobStatus.RUNNING.value
-            model.worker_id = worker_id
-            model.attempt_count += 1
-            model.started_at = model.started_at or now
-            model.heartbeat_at = now
-            model.updated_at = now
-            session.commit()
-            return _workflow_job_from_model(model)
+                    now = utc_now()
+                    started = candidate.started_at or now
+                    claimed = session.execute(
+                        update(WorkflowJobModel)
+                        .where(
+                            WorkflowJobModel.id == candidate.id,
+                            WorkflowJobModel.status == WorkflowJobStatus.QUEUED.value,
+                        )
+                        .values(
+                            status=WorkflowJobStatus.RUNNING.value,
+                            worker_id=worker_id,
+                            attempt_count=WorkflowJobModel.attempt_count + 1,
+                            started_at=started,
+                            heartbeat_at=now,
+                            updated_at=now,
+                        )
+                    )
+                    if claimed.rowcount != 1:
+                        session.rollback()
+                        continue
+                    session.commit()
+                    session.refresh(candidate)
+                    return _workflow_job_from_model(candidate)
+            return None
 
     def claim_workflow_job(
         self,
@@ -280,9 +327,7 @@ class SQLAlchemyRunRepository:
             self.recover_timed_out_workflow_jobs(timeout_seconds=stale_after_seconds)
         with self._session_factory() as session:
             model = session.scalars(
-                select(WorkflowJobModel)
-                .where(WorkflowJobModel.id == job_id)
-                .with_for_update()
+                select(WorkflowJobModel).where(WorkflowJobModel.id == job_id).with_for_update()
             ).first()
             if model is None:
                 raise WorkflowJobNotFoundError(f"Workflow job not found: {job_id}")
@@ -304,7 +349,7 @@ class SQLAlchemyRunRepository:
         worker_id: str,
     ) -> WorkflowJobRecord:
         with self._session_factory() as session:
-            model = _get_workflow_job_model(session, job_id)
+            model = _get_workflow_job_model(session, job_id, for_update=True)
             _ensure_job_model_owned_by_worker(model, worker_id)
             now = utc_now()
             model.heartbeat_at = now
@@ -318,7 +363,7 @@ class SQLAlchemyRunRepository:
         worker_id: str | None = None,
     ) -> WorkflowJobRecord:
         with self._session_factory() as session:
-            model = _get_workflow_job_model(session, job_id)
+            model = _get_workflow_job_model(session, job_id, for_update=True)
             if WorkflowJobStatus(model.status) == WorkflowJobStatus.COMPLETED:
                 return _workflow_job_from_model(model)
             if worker_id is not None:
@@ -338,15 +383,13 @@ class SQLAlchemyRunRepository:
         worker_id: str | None = None,
     ) -> WorkflowJobRecord:
         with self._session_factory() as session:
-            model = _get_workflow_job_model(session, job_id)
+            model = _get_workflow_job_model(session, job_id, for_update=True)
             if worker_id is not None:
                 _ensure_job_model_owned_by_worker(model, worker_id)
             now = utc_now()
             should_retry = retry and model.attempt_count < model.max_attempts
             next_status = (
-                WorkflowJobStatus.QUEUED
-                if should_retry
-                else WorkflowJobStatus.DEAD_LETTER
+                WorkflowJobStatus.QUEUED if should_retry else WorkflowJobStatus.DEAD_LETTER
             )
             model.payload = _append_workflow_failure(
                 model.payload or {},
@@ -466,13 +509,9 @@ class SQLAlchemyRunRepository:
 
                 should_retry = model.attempt_count < model.max_attempts
                 next_status = (
-                    WorkflowJobStatus.QUEUED
-                    if should_retry
-                    else WorkflowJobStatus.DEAD_LETTER
+                    WorkflowJobStatus.QUEUED if should_retry else WorkflowJobStatus.DEAD_LETTER
                 )
-                error_summary = (
-                    f"Workflow job heartbeat timed out after {timeout_seconds} seconds."
-                )
+                error_summary = f"Workflow job heartbeat timed out after {timeout_seconds} seconds."
                 model.payload = _append_workflow_failure(
                     model.payload or {},
                     attempt_count=model.attempt_count,
@@ -726,9 +765,7 @@ class SQLAlchemyRunRepository:
             _get_run_model(session, run_id)
             model = session.get(EvaluationResultModel, evaluation_id)
             if model is None or model.run_id != run_id:
-                raise EvaluationResultNotFoundError(
-                    f"Evaluation result not found: {evaluation_id}"
-                )
+                raise EvaluationResultNotFoundError(f"Evaluation result not found: {evaluation_id}")
             return _evaluation_from_model(model)
 
     def save_checkpoint(self, run_id: str, state: dict[str, Any]) -> RunCheckpointRecord:
@@ -768,8 +805,10 @@ def _get_run_model(session: Session, run_id: str) -> RunModel:
     return model
 
 
-def _get_workflow_job_model(session: Session, job_id: str) -> WorkflowJobModel:
-    model = session.get(WorkflowJobModel, job_id)
+def _get_workflow_job_model(
+    session: Session, job_id: str, *, for_update: bool = False
+) -> WorkflowJobModel:
+    model = session.get(WorkflowJobModel, job_id, with_for_update=for_update)
     if model is None:
         raise WorkflowJobNotFoundError(f"Workflow job not found: {job_id}")
     return model
@@ -1021,9 +1060,7 @@ def _optional_utc_datetime(value: datetime | None) -> datetime | None:
 def _ensure_job_model_owned_by_worker(model: WorkflowJobModel, worker_id: str) -> None:
     status = WorkflowJobStatus(model.status)
     if status != WorkflowJobStatus.RUNNING:
-        raise WorkflowJobStateError(
-            f"Workflow job {model.id} is {status.value}, not running."
-        )
+        raise WorkflowJobStateError(f"Workflow job {model.id} is {status.value}, not running.")
     if model.worker_id != worker_id:
         raise WorkflowJobOwnershipError(
             f"Workflow job {model.id} is owned by {model.worker_id}, not {worker_id}."

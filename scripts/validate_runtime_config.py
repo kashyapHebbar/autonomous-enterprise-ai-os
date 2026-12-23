@@ -55,6 +55,13 @@ def validate_runtime_config(env: Mapping[str, str], *, component: str) -> list[s
         _validate_positive_integer(env, "AEAI_MAX_REQUEST_BODY_BYTES", errors)
 
     repository_backend = _value(env, "AEAI_RUN_REPOSITORY_BACKEND").lower()
+    if normalized_env in PRODUCTION_ENVS and (
+        repository_backend != "sqlalchemy"
+        or not _value(env, "AEAI_DATABASE_URL")
+        .lower()
+        .startswith(("postgresql+psycopg://", "postgresql://"))
+    ):
+        errors.append("Shared deployments require a PostgreSQL AEAI_DATABASE_URL and SQLAlchemy.")
     if repository_backend == "sqlalchemy":
         required.add("AEAI_DATABASE_URL")
 
@@ -81,9 +88,9 @@ def validate_runtime_config(env: Mapping[str, str], *, component: str) -> list[s
         required.add("AEAI_AUTH_TOKEN_PROFILES")
     elif auth_mode == "oidc":
         required.update({"AEAI_OIDC_ISSUER", "AEAI_OIDC_AUDIENCE", "AEAI_OIDC_JWKS_URL"})
-    elif auth_mode != "local":
-        errors.append("AEAI_AUTH_MODE must be one of: local, token, oidc.")
-    if normalized_env in PRODUCTION_ENVS and auth_mode == "local":
+    elif auth_mode not in {"local", "session"}:
+        errors.append("AEAI_AUTH_MODE must be one of: local, session, token, oidc.")
+    if normalized_env in PRODUCTION_ENVS and auth_mode in {"local", "session"}:
         errors.append("Production-like environments require token or OIDC authentication.")
 
     trace_exporter = _value(env, "AEAI_TRACE_EXPORTER").lower()

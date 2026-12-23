@@ -7,6 +7,8 @@ from fastapi import APIRouter, Body, HTTPException, status
 from pydantic import BaseModel, Field, field_validator
 
 from aeai_os.api.auth import RunReader, RunWriter
+from aeai_os.api.input_access import check_input, private_member
+from aeai_os.data.cloud import providers
 from aeai_os.data.sources import (
     DataSourceAlreadyExistsError,
     DataSourceNotFoundError,
@@ -45,8 +47,19 @@ class CreateDataSourceRequest(BaseModel):
             "local": "local_file",
             "file": "local_file",
             "csv": "local_file",
+            "parquet": "local_file",
+            "xlsx": "local_file",
             "warehouse_sqlite": "sqlite",
             "snowflake_warehouse": "snowflake",
+            "postgresql": "postgres",
+            "rds": "postgres",
+            "supabase": "postgres",
+            "neon": "postgres",
+            "aurora": "mysql",
+            "bq": "bigquery",
+            "s3": "s3_object",
+            "gcs": "gcs_object",
+            "azure": "azure_blob",
         }
         return aliases.get(normalized, normalized)
 
@@ -85,11 +98,21 @@ class DataSourceResponse(BaseModel):
 def build_data_sources_router(registry: DataSourceRegistry) -> APIRouter:
     router = APIRouter(prefix="/data-sources", tags=["data-sources"])
 
+    @router.get("/cloud/providers")
+    def cloud_providers(actor: RunReader):
+        return providers(actor.organization_id, actor.workspace_id)
+
     @router.post("", response_model=DataSourceResponse, status_code=status.HTTP_201_CREATED)
     def register_data_source(
         request: Annotated[CreateDataSourceRequest, Body(...)],
         actor: RunWriter,
     ) -> DataSourceResponse:
+        check_input(actor, request.dataset_uri, request.source_type)
+        if private_member(actor):
+            request.metadata = {}
+            request.credential_profile_id = None
+            request.connector_id = None
+            request.owner = actor.id
         try:
             source = registry.register(
                 data_source_id=request.id,
@@ -115,7 +138,7 @@ def build_data_sources_router(registry: DataSourceRegistry) -> APIRouter:
             ) from exc
         except ValueError as exc:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=422,
                 detail=str(exc),
             ) from exc
         return _source_to_response(source)
@@ -149,9 +172,7 @@ def build_data_sources_router(registry: DataSourceRegistry) -> APIRouter:
     ) -> DataSourceValidationResponse:
         try:
             return _validation_to_response(
-                registry.validate(
-                    data_source_id, actor.organization_id, actor.workspace_id
-                )
+                registry.validate(data_source_id, actor.organization_id, actor.workspace_id)
             )
         except DataSourceNotFoundError as exc:
             raise HTTPException(

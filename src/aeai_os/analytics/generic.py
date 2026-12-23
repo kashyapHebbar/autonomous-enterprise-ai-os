@@ -14,6 +14,17 @@ def analyze_generic_dataset(
     adapter: DatasetQueryAdapter,
     plan: DatasetAnalysisPlan,
 ) -> dict[str, Any]:
+    from aeai_os.data.duckdb_engine import (
+        OUT_OF_CORE_ROW_THRESHOLD,
+        analyze_generic_out_of_core,
+    )
+
+    adapter_path = getattr(adapter, "path", None)
+    row_counter = getattr(adapter, "row_count", None)
+    if adapter_path is not None and callable(row_counter):
+        if int(row_counter()) > OUT_OF_CORE_ROW_THRESHOLD:
+            return analyze_generic_out_of_core(adapter_path, plan)
+
     rows = adapter.rows()
     columns = adapter.columns()
     profile = profile_tabular_rows("analysis-source", rows, columns)

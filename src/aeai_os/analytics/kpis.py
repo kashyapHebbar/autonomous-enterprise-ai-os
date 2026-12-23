@@ -9,6 +9,8 @@ from aeai_os.analytics.anomalies import detect_procurement_anomalies
 from aeai_os.analytics.forecasting import forecast_monthly_spend
 from aeai_os.analytics.supplier_risk import build_supplier_risk_profiles
 from aeai_os.data import DatasetQueryAdapter
+from aeai_os.data.currencies import PLACES, SingleCurrency
+from aeai_os.data.money import normalized_amount
 from aeai_os.data.profiling import is_missing_value
 
 COLUMN_ALIASES = {
@@ -40,6 +42,10 @@ COLUMN_ALIASES = {
         "posting_date",
         "date",
     ),
+    "currency": ("currency", "currency_code", "invoice_currency", "payment_currency"),
+    "posting_id": ("posting_id", "payment_id", "transaction_id", "record_id"),
+    "source": ("source", "source_system", "system"),
+    "entity": ("entity", "entity_id", "company_code"),
     "invoice_id": ("invoice_id", "invoice_number", "invoice_no", "bill_number"),
     "department": ("department", "business_unit", "cost_center", "team"),
     "approver": ("approver", "approved_by", "buyer", "requester"),
@@ -59,6 +65,17 @@ class ProcurementAnalysisResult:
 
 
 def analyze_procurement_dataset(adapter: DatasetQueryAdapter) -> ProcurementAnalysisResult:
+    from aeai_os.data.duckdb_engine import (
+        OUT_OF_CORE_ROW_THRESHOLD,
+        analyze_procurement_out_of_core,
+    )
+
+    adapter_path = getattr(adapter, "path", None)
+    row_counter = getattr(adapter, "row_count", None)
+    if adapter_path is not None and callable(row_counter):
+        if int(row_counter()) > OUT_OF_CORE_ROW_THRESHOLD:
+            return ProcurementAnalysisResult(payload=analyze_procurement_out_of_core(adapter_path))
+
     rows = adapter.rows()
     columns = adapter.columns()
     resolved = _resolve_columns(columns)
@@ -69,7 +86,7 @@ def analyze_procurement_dataset(adapter: DatasetQueryAdapter) -> ProcurementAnal
             "Dataset is missing required procurement columns: " + ", ".join(missing_required)
         )
 
-    currency = _detect_currency(resolved.get("amount"), rows)
+    currency = _detect_currency(resolved["amount"], rows, resolved.get("currency"))
     currency_symbol = _currency_symbol(currency)
 
     supplier_totals: dict[str, float] = {}
@@ -99,8 +116,10 @@ def analyze_procurement_dataset(adapter: DatasetQueryAdapter) -> ProcurementAnal
             invalid_amount_rows += 1
             continue
 
-        supplier_key = supplier or "<missing>"
-        category_key = category or "<missing>"
+        supplier_key = "<missing>" if supplier is None or is_missing_value(supplier) else supplier
+        category_key = "<missing>" if category is None or is_missing_value(category) else category
+        if raw_date and is_missing_value(raw_date):
+            raw_date = None
         supplier_totals[supplier_key] = supplier_totals.get(supplier_key, 0.0) + amount
         category_totals[category_key] = category_totals.get(category_key, 0.0) + amount
         month = _parse_month(raw_date)
@@ -115,6 +134,9 @@ def analyze_procurement_dataset(adapter: DatasetQueryAdapter) -> ProcurementAnal
                 "month": month,
                 "date": raw_date,
                 "invoice_id": _value(row, resolved.get("invoice_id")),
+                "posting_id": _value(row, resolved.get("posting_id")),
+                "entity": _value(row, resolved.get("entity")),
+                "source": _value(row, resolved.get("source")),
                 "department": _value(row, resolved.get("department")),
                 "approver": _value(row, resolved.get("approver")),
             }
@@ -140,13 +162,13 @@ def analyze_procurement_dataset(adapter: DatasetQueryAdapter) -> ProcurementAnal
     savings = _savings_opportunities(
         total_spend=total_spend,
         supplier_totals=supplier_totals,
-        outliers=outliers,
+        outlier_spend=sum(item["amount"] for item in outliers) if outliers else None,
     )
     insights = _build_insights(
         total_spend=total_spend,
         spend_by_supplier=spend_by_supplier,
         spend_by_category=spend_by_category,
-        outliers=outliers,
+        outlier_count=len(outliers),
         missing_risks=missing_risks,
         currency_symbol=currency_symbol,
     )
@@ -176,13 +198,10 @@ def analyze_procurement_dataset(adapter: DatasetQueryAdapter) -> ProcurementAnal
                 ),
                 "risk_exposure": anomaly_result["summary"]["risk_exposure"],
                 "forecast_next_month": (
-                    forecast["forecast"][0]["predicted_spend"]
-                    if forecast.get("forecast")
-                    else None
+                    forecast["forecast"][0]["predicted_spend"] if forecast.get("forecast") else None
                 ),
                 "at_risk_supplier_count": sum(
-                    profile["risk_level"] in {"high", "medium"}
-                    for profile in supplier_risks
+                    profile["risk_level"] in {"high", "medium"} for profile in supplier_risks
                 ),
                 "estimated_savings": round(sum(item["estimated_savings"] for item in savings), 4),
             },
@@ -209,6 +228,11 @@ def _resolve_columns(columns: list[str]) -> dict[str, str]:
             if alias in normalized:
                 resolved[role] = normalized[alias]
                 break
+    if "amount" not in resolved:
+        for name, original in normalized.items():
+            if name.startswith("amount_") and name[7:].upper() in PLACES:
+                resolved["amount"] = original
+                break
     return resolved
 
 
@@ -224,42 +248,22 @@ def _value(row: dict[str, str], column: str | None) -> str | None:
 
 
 def _parse_amount(value: str | None) -> float | None:
-    if value is None or is_missing_value(value):
-        return None
-    normalized = value.replace(",", "").strip()
-    normalized = normalized.translate(str.maketrans("", "", "$£€¥₹"))
-    try:
-        return float(normalized)
-    except ValueError:
-        return None
+    text = normalized_amount(value)
+    return float(text) if text is not None else None
 
 
-def _detect_currency(amount_column: str | None, rows: list[dict[str, str]]) -> str:
-    normalized_column = _normalize_column_name(amount_column or "")
-    column_currencies = {
-        "gbp": "GBP",
-        "eur": "EUR",
-        "inr": "INR",
-        "jpy": "JPY",
-        "usd": "USD",
-    }
-    for marker, currency in column_currencies.items():
-        if marker in normalized_column.split("_"):
-            return currency
-
-    symbol_currencies = {"£": "GBP", "€": "EUR", "₹": "INR", "¥": "JPY", "$": "USD"}
-    if amount_column:
-        for row in rows:
-            value = row.get(amount_column, "")
-            for symbol, currency in symbol_currencies.items():
-                if symbol in value:
-                    return currency
-    return "USD"
+def _detect_currency(
+    amount_column: str, rows: list[dict[str, str]], currency_column: str | None = None
+) -> str:
+    check = SingleCurrency(amount_column, currency_column is not None, AnalyticsError)
+    for row in rows:
+        check.add(row.get(amount_column), row.get(currency_column) if currency_column else None)
+    return check.currency
 
 
 def _currency_symbol(currency: str) -> str:
     return {"GBP": "£", "EUR": "€", "INR": "₹", "JPY": "¥", "USD": "$"}.get(
-        currency, "$"
+        currency, currency + " "
     )
 
 
@@ -320,7 +324,7 @@ def _missing_data_risks(
 def _savings_opportunities(
     total_spend: float,
     supplier_totals: dict[str, float],
-    outliers: list[dict[str, Any]],
+    outlier_spend: float | None,
 ) -> list[dict[str, Any]]:
     opportunities: list[dict[str, Any]] = []
     if supplier_totals and total_spend:
@@ -348,8 +352,7 @@ def _savings_opportunities(
                 }
             )
 
-    if outliers:
-        outlier_spend = sum(item["amount"] for item in outliers)
+    if outlier_spend is not None:
         opportunities.append(
             {
                 "type": "outlier_review",
@@ -364,7 +367,7 @@ def _build_insights(
     total_spend: float,
     spend_by_supplier: list[dict[str, Any]],
     spend_by_category: list[dict[str, Any]],
-    outliers: list[dict[str, Any]],
+    outlier_count: int,
     missing_risks: list[dict[str, Any]],
     currency_symbol: str = "$",
 ) -> list[str]:
@@ -379,9 +382,9 @@ def _build_insights(
         insights.append(
             f"Largest category is {top['category']} at {currency_symbol}{top['spend']:,.2f}."
         )
-    if outliers:
-        noun = "outlier" if len(outliers) == 1 else "outliers"
-        insights.append(f"Detected {len(outliers)} high-value transaction {noun}.")
+    if outlier_count:
+        noun = "outlier" if outlier_count == 1 else "outliers"
+        insights.append(f"Detected {outlier_count} high-value transaction {noun}.")
     if missing_risks:
         noun = "area" if len(missing_risks) == 1 else "areas"
         insights.append(f"Detected {len(missing_risks)} missing-data risk {noun}.")

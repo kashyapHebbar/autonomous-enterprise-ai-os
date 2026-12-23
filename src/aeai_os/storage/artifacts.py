@@ -54,6 +54,10 @@ class ArtifactStore(Protocol):
 
     def read_bytes(self, uri: str) -> bytes: ...
 
+    def read_dataset_snapshot(
+        self, run_id: str, filename: str, key: str, uri: str, limit: int
+    ) -> bytes: ...
+
     def local_path(self, uri: str) -> Path: ...
 
     def write_text(
@@ -106,6 +110,16 @@ class LocalArtifactStore(ArtifactStore):
 
     def __init__(self, root: str | Path) -> None:
         self.root = Path(root)
+
+    def read_dataset_snapshot(
+        self, run_id: str, filename: str, key: str, uri: str, limit: int
+    ) -> bytes:
+        expected = _payload_relative_path(run_id, "datasets", filename)
+        path = self.root.resolve() / expected
+        if key != expected.as_posix() or path.resolve() != path or Path(uri).resolve() != path:
+            raise ArtifactStorageError("Dataset identity mismatch.")
+        with path.open("rb") as stream:
+            return stream.read(limit + 1)
 
     def write_bytes(
         self,
@@ -272,6 +286,22 @@ class S3ArtifactStore(ArtifactStore):
         relative_path = _payload_relative_path(run_id, node_id, filename).as_posix()
         return f"{self.prefix}/{relative_path}" if self.prefix else relative_path
 
+    def read_dataset_snapshot(
+        self, run_id: str, filename: str, key: str, uri: str, limit: int
+    ) -> bytes:
+        if key != self._key(run_id, "datasets", filename) or uri != f"s3://{self.bucket}/{key}":
+            raise ArtifactStorageError("Dataset identity mismatch.")
+        try:
+            body = self._client.get_object(Bucket=self.bucket, Key=key, Range=f"bytes=0-{limit}")[
+                "Body"
+            ]
+            try:
+                return body.read(limit + 1)
+            finally:
+                body.close()
+        except Exception as exc:
+            raise ArtifactStorageError("Could not retrieve stored dataset.") from exc
+
 
 def build_artifact_store(settings: Any, artifact_root: str | Path | None = None) -> ArtifactStore:
     local_root = artifact_root or getattr(settings, "artifact_root", "artifacts")
@@ -363,9 +393,7 @@ def _validate_public_csv_url(uri: str) -> None:
             f"Unable to resolve public dataset host: {parsed.hostname}"
         ) from exc
     if not addresses:
-        raise ArtifactStorageError(
-            f"Unable to resolve public dataset host: {parsed.hostname}"
-        )
+        raise ArtifactStorageError(f"Unable to resolve public dataset host: {parsed.hostname}")
     if any(not ipaddress.ip_address(address).is_global for address in addresses):
         raise ArtifactStorageError("Public dataset URL resolves to a non-public network address.")
 

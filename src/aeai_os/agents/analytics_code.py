@@ -18,13 +18,13 @@ from aeai_os.analytics.reproducible import (
 from aeai_os.connectors import ConnectorRegistry
 from aeai_os.connectors.explorer import ConnectorExplorer
 from aeai_os.data import (
-    CsvDatasetAdapter,
     DataIngestionError,
     DatasetQueryAdapter,
     WarehouseConnectorRegistry,
     WarehouseDatasetAdapter,
     analysis_plan_from_schema,
     build_dataset_analysis_plan,
+    build_local_dataset_adapter,
     dataset_reference_from_metadata,
     default_warehouse_registry,
     profile_tabular_rows,
@@ -99,6 +99,9 @@ class AnalyticsCodeAgent:
                 if analysis_plan.recipe == "procurement"
                 else analyze_generic_dataset(adapter, analysis_plan)
             )
+            if isinstance(adapter, WarehouseDatasetAdapter) and adapter.source_warning:
+                analysis["dataset"]["source_warning"] = adapter.source_warning
+                analysis["insights"].insert(0, adapter.source_warning)
             analysis.setdefault("analysis_type", analysis_plan.recipe)
             analysis.setdefault("analysis_plan", analysis_plan.model_dump())
             kpi_artifact_id = self._repository.next_artifact_id()
@@ -211,9 +214,9 @@ class AnalyticsCodeAgent:
                 installation = self._connector_registry.get_installation(
                     installation_id, organization_id
                 )
-                connector = ConnectorExplorer(
-                    self._connector_registry
-                ).warehouse_connector(installation)
+                connector = ConnectorExplorer(self._connector_registry).warehouse_connector(
+                    installation
+                )
             else:
                 connector = self._warehouse_registry.connector_for_reference(
                     dataset_reference.warehouse
@@ -226,10 +229,7 @@ class AnalyticsCodeAgent:
                 ),
                 connector.__class__.__name__,
             )
-        return (
-            CsvDatasetAdapter.from_path(self._artifact_store.local_path(dataset.uri)),
-            "CsvDatasetAdapter",
-        )
+        return build_local_dataset_adapter(self._artifact_store.local_path(dataset.uri))
 
     def _resolve_dataset_artifact(self, agent_input: AgentInput) -> ArtifactRecord:
         artifact_id = (

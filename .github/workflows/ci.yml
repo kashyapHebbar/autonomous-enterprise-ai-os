@@ -17,6 +17,9 @@ jobs:
     timeout-minutes: 20
 
     steps:
+      - name: Prefer native ARM64 tools
+        run: echo "/opt/homebrew/bin" >> "$GITHUB_PATH"
+
       - name: Check out repository
         uses: actions/checkout@v7
 
@@ -25,14 +28,19 @@ jobs:
 
       - name: Install dependencies
         run: |
-          python3.11 -m pip install --upgrade pip
-          make install
+          python3.11 -m venv --clear "$RUNNER_TEMP/aeai-ci-venv"
+          echo "PYTHON=$RUNNER_TEMP/aeai-ci-venv/bin/python" >> "$GITHUB_ENV"
+          "$RUNNER_TEMP/aeai-ci-venv/bin/python" -m pip install --upgrade pip
+          make install PYTHON="$RUNNER_TEMP/aeai-ci-venv/bin/python"
 
       - name: Lint
         run: make lint
 
       - name: Test
         run: make test
+
+      - name: PostgreSQL payment, catalog and worker integration
+        run: bash scripts/test_payment_postgres.sh
 
       - name: Smoke check
         run: make smoke
@@ -48,3 +56,40 @@ jobs:
 
       - name: Production readiness validation
         run: make production-validate
+
+  connectors:
+    name: Connector SDK checks
+    runs-on: [self-hosted, macOS, ARM64, aeai-os]
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install optional connectors and run SDK tests
+        run: |
+          export PATH="/opt/homebrew/bin:$PATH"
+          python3.11 -m venv --clear "$RUNNER_TEMP/aeai-connectors-venv"
+          export PYTHON="$RUNNER_TEMP/aeai-connectors-venv/bin/python"
+          make install-connectors
+          make test-connectors
+
+  frontend:
+    name: React production build
+    runs-on: [self-hosted, macOS, ARM64, aeai-os]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+        working-directory: frontend
+      - run: npm run build
+        working-directory: frontend
+      - name: Exercise payment review in Chrome
+        run: |
+          /opt/homebrew/bin/python3.11 -m venv --clear "$RUNNER_TEMP/aeai-payment-ui"
+          export PYTHON="$RUNNER_TEMP/aeai-payment-ui/bin/python"
+          make install
+          cd frontend
+          npm run test:payments

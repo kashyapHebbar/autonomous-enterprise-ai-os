@@ -8,12 +8,17 @@ def generate_reproducible_analysis_code() -> str:
 import argparse
 import csv
 import json
+import math
 from collections import defaultdict
 
 
 def parse_amount(value):
     try:
-        return float(value.replace(",", "").replace("$", "").strip())
+        text = value.translate(str.maketrans("", "", ",$£€¥₹")).strip()
+        if text.startswith("(") and text.endswith(")"):
+            text = "-" + text[1:-1].strip()
+        amount = float(text)
+        return amount if math.isfinite(amount) and "_" not in text else None
     except (AttributeError, ValueError):
         return None
 
@@ -26,7 +31,7 @@ def analyze(csv_path):
     with open(csv_path, newline="", encoding="utf-8-sig") as handle:
         for row in csv.DictReader(handle):
             row_count += 1
-            amount = parse_amount(row.get("spend_amount", ""))
+            amount = parse_amount(row.get("spend_amount", row.get("amount", "")))
             if amount is None:
                 invalid_amount_rows += 1
                 continue

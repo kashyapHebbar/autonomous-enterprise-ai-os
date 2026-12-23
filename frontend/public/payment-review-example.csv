@@ -1,0 +1,5 @@
+source,entity,posting_id,supplier,supplier_key,invoice_id,invoice_date,currency,amount,payment_status,contract_id
+Ledger,North,P-01,Harbor Supply Ltd,HS-10,INV-1042,2026-04-06,USD,1000.00,paid,HS-2026
+Bank batch,North,P-02,Harbor Supply,HS-10,INV1042,2026-04-07,USD,1000.00,proposed,HS-2026
+Ledger,North,P-03,Fern Print,FP-2,F-9003,2026-04-06,EUR,425.80,paid,
+Ledger,North,P-04,Fern Print,FP-2,F-9003,2026-04-06,EUR,425.80,paid,

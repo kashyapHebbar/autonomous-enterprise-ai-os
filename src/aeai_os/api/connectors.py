@@ -7,6 +7,7 @@ from fastapi import APIRouter, Body, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
 from aeai_os.api.auth import AdminUser, RunReader
+from aeai_os.api.input_access import private_member
 from aeai_os.connectors import (
     ConnectorHealth,
     ConnectorInstallation,
@@ -135,8 +136,7 @@ def build_connectors_router(
     @router.get("/credential-profiles", response_model=list[CredentialProfileResponse])
     def list_credential_profiles(user: RunReader) -> list[CredentialProfileResponse]:
         return [
-            CredentialProfileResponse(**profile)
-            for profile in registry.list_credential_profiles()
+            CredentialProfileResponse(**profile) for profile in registry.list_credential_profiles()
         ]
 
     @router.post(
@@ -162,7 +162,7 @@ def build_connectors_router(
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
         except ConnectorInstallationError as exc:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=422,
                 detail=str(exc),
             ) from exc
         return _installation_to_response(installation)
@@ -211,9 +211,7 @@ def build_connectors_router(
         except ConnectorInstallationNotFoundError as exc:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
         except ConnectorInstallationError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
-            ) from exc
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         return ConnectorBrowseResponse(
             installation_id=result.installation_id,
             connector_id=result.connector_id,
@@ -232,15 +230,11 @@ def build_connectors_router(
     ) -> ConnectorPreviewResponse:
         try:
             installation = _tenant_installation(registry, installation_id, actor)
-            preview = explorer.preview(
-                installation, request.asset_id, limit=request.limit
-            )
+            preview = explorer.preview(installation, request.asset_id, limit=request.limit)
         except ConnectorInstallationNotFoundError as exc:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
         except (ConnectorInstallationError, OSError, ValueError) as exc:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
-            ) from exc
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         return ConnectorPreviewResponse(
             installation_id=preview.installation_id,
             connector_id=preview.connector_id,
@@ -278,7 +272,11 @@ def build_connectors_router(
                 workspace_id=actor.workspace_id,
                 connector_id=spec.connector_id,
                 credential_profile_id=spec.credential_profile_id,
-                metadata={**request.metadata, **spec.metadata},
+                metadata=(
+                    spec.metadata
+                    if private_member(actor)
+                    else {**redact_value(request.metadata), **spec.metadata}
+                ),
             )
         except ConnectorInstallationNotFoundError as exc:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
@@ -294,9 +292,7 @@ def build_connectors_router(
                 },
             ) from exc
         except (ConnectorInstallationError, OSError, ValueError) as exc:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
-            ) from exc
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         return {
             "id": source.id,
             "name": source.name,
@@ -350,9 +346,9 @@ def _tenant_installation(
 def _health_to_response(health: ConnectorHealth) -> ConnectorHealthResponse:
     return ConnectorHealthResponse(
         connector_id=health.connector_id,
-            status=health.status,
-            message=redact_text(health.message) or "",
-            checked_at=health.checked_at,
+        status=health.status,
+        message=redact_text(health.message) or "",
+        checked_at=health.checked_at,
         details=redact_value(health.details),
     )
 

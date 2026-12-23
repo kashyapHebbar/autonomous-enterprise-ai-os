@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -72,6 +73,9 @@ def profile_csv_dataset(path: str | Path) -> CsvDatasetProfile:
     if not csv_path.exists():
         raise DataIngestionError(f"Dataset file does not exist: {csv_path}")
 
+    row_count = 0
+    row_hashes: Counter[bytes] = Counter()
+
     with csv_path.open(newline="", encoding="utf-8-sig") as handle:
         reader = csv.DictReader(handle)
         if not reader.fieldnames:
@@ -82,18 +86,115 @@ def profile_csv_dataset(path: str | Path) -> CsvDatasetProfile:
             raise DataIngestionError("CSV dataset contains a blank column name.")
         if len(fieldnames) != len(set(fieldnames)):
             raise DataIngestionError("CSV dataset contains duplicate column names.")
-        rows = [
-            {
-                normalized: (row.get(raw) or "").strip()
-                for raw, normalized in zip(raw_fieldnames, fieldnames, strict=True)
-            }
-            for row in reader
-        ]
+        col_count = len(fieldnames)
+        missing_counts = [0] * col_count
+        non_missing_counts = [0] * col_count
+        can_int = [True] * col_count
+        can_float = [True] * col_count
+        can_bool = [True] * col_count
+        can_date = [True] * col_count
+        num_min = [float("inf")] * col_count
+        num_max = [float("-inf")] * col_count
+        num_sum = [0.0] * col_count
+        examples = [[] for _ in range(col_count)]
+        unique_hashes = [set() for _ in range(col_count)]
 
-    return profile_tabular_rows(
-        source_path=str(csv_path),
-        rows=rows,
-        fieldnames=fieldnames,
+        for raw_row in reader:
+            row_count += 1
+            row_hasher = hashlib.blake2b(digest_size=8)
+            for idx, raw_name in enumerate(raw_fieldnames):
+                cell = _normalize_cell(raw_row.get(raw_name))
+                row_hasher.update(cell.encode("utf-8"))
+                row_hasher.update(b"\x1f")
+                if is_missing_value(cell):
+                    missing_counts[idx] += 1
+                    continue
+                non_missing_counts[idx] += 1
+                if len(examples[idx]) < 3 and cell not in examples[idx]:
+                    examples[idx].append(cell)
+                unique_hashes[idx].add(
+                    hashlib.blake2b(cell.encode("utf-8"), digest_size=8).digest()
+                )
+                if can_int[idx] and not _is_int(cell):
+                    can_int[idx] = False
+                if can_float[idx]:
+                    try:
+                        val = float(cell.replace(",", ""))
+                        if val < num_min[idx]:
+                            num_min[idx] = val
+                        if val > num_max[idx]:
+                            num_max[idx] = val
+                        num_sum[idx] += val
+                    except ValueError:
+                        can_float[idx] = False
+                if can_bool[idx] and not _is_bool(cell):
+                    can_bool[idx] = False
+                if can_date[idx] and not _is_date(cell):
+                    can_date[idx] = False
+            row_hashes[row_hasher.digest()] += 1
+
+    columns: list[CsvColumnProfile] = []
+    for idx, name in enumerate(fieldnames):
+        nm = non_missing_counts[idx]
+        if nm == 0:
+            inferred = "unknown"
+        elif can_int[idx]:
+            inferred = "integer"
+        elif can_float[idx]:
+            inferred = "number"
+        elif can_bool[idx]:
+            inferred = "boolean"
+        elif can_date[idx]:
+            inferred = "date"
+        else:
+            inferred = "string"
+        stats = (
+            {
+                "min": num_min[idx],
+                "max": num_max[idx],
+                "mean": round(num_sum[idx] / nm, 4),
+                "sum": round(num_sum[idx], 4),
+            }
+            if inferred in {"integer", "number"} and nm > 0
+            else {}
+        )
+        miss = missing_counts[idx]
+        columns.append(
+            CsvColumnProfile(
+                name=name,
+                inferred_type=inferred,
+                description=_describe_column(name, inferred),
+                missing_count=miss,
+                missing_ratio=round(miss / row_count, 4) if row_count else 0.0,
+                unique_count=len(unique_hashes[idx]),
+                example_values=examples[idx],
+                summary_statistics=stats,
+            )
+        )
+
+    missing_cells = sum(missing_counts)
+    total_cells = row_count * col_count
+    duplicate_rows = sum(c - 1 for c in row_hashes.values() if c > 1)
+    columns_with_missing = [col.name for col in columns if col.missing_count]
+    empty_columns = [col.name for col in columns if col.missing_count == row_count]
+    warnings = _quality_warnings(
+        row_count=row_count,
+        empty_columns=empty_columns,
+        duplicate_row_count=duplicate_rows,
+    )
+    return CsvDatasetProfile(
+        path=str(csv_path),
+        row_count=row_count,
+        column_count=col_count,
+        columns=columns,
+        quality_summary={
+            "missing_cells": missing_cells,
+            "missing_cell_ratio": round(missing_cells / total_cells, 4) if total_cells else 0.0,
+            "columns_with_missing": columns_with_missing,
+            "empty_columns": empty_columns,
+            "duplicate_row_count": duplicate_rows,
+            "warnings": warnings,
+        },
     )
 
 
@@ -111,11 +212,7 @@ def profile_tabular_rows(
         raise DataIngestionError("Dataset contains duplicate column names.")
 
     normalized_rows = [
-        {
-            field: _normalize_cell(row.get(field))
-            for field in normalized_fieldnames
-        }
-        for row in rows
+        {field: _normalize_cell(row.get(field)) for field in normalized_fieldnames} for row in rows
     ]
     columns = [_profile_column(field, normalized_rows) for field in normalized_fieldnames]
     missing_cells = sum(column.missing_count for column in columns)

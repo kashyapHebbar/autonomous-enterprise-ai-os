@@ -6,11 +6,17 @@ from typing import Any
 
 from sqlalchemy import Engine, create_engine, inspect
 
+from aeai_os.storage.job_schema_v1 import metadata as job_metadata
+from aeai_os.storage.payment_schema_v1 import metadata as payment_metadata
+
+DOMAIN_TABLES = payment_metadata.sorted_tables + job_metadata.sorted_tables
+
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 ALEMBIC_INI = PROJECT_ROOT / "alembic.ini"
 MIGRATION_SCRIPT_LOCATION = PROJECT_ROOT / "migrations"
 
 EXPECTED_TABLES = {
+    *(t.name for t in DOMAIN_TABLES),
     "runs",
     "graph_nodes",
     "artifacts",
@@ -22,6 +28,7 @@ EXPECTED_TABLES = {
 }
 
 EXPECTED_INDEXES: Mapping[str, set[str]] = {
+    **{t.name: {i.name for i in t.indexes} for t in DOMAIN_TABLES},
     "runs": {"ix_runs_status"},
     "graph_nodes": {"ix_graph_nodes_run_id", "ix_graph_nodes_status"},
     "artifacts": {
@@ -45,6 +52,7 @@ EXPECTED_INDEXES: Mapping[str, set[str]] = {
 }
 
 EXPECTED_COLUMNS: Mapping[str, set[str]] = {
+    **{t.name: set(t.columns.keys()) for t in DOMAIN_TABLES},
     "artifacts": {
         "content_type",
         "storage_backend",
@@ -71,7 +79,7 @@ def build_alembic_config(database_url: str) -> Any:
 
     config = Config(str(ALEMBIC_INI))
     config.set_main_option("script_location", str(MIGRATION_SCRIPT_LOCATION))
-    config.set_main_option("sqlalchemy.url", database_url)
+    config.set_main_option("sqlalchemy.url", database_url.replace("%", "%%"))
     return config
 
 

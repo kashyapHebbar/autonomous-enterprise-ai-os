@@ -1,12 +1,21 @@
 PYTHON ?= $(shell if [ -x .venv/bin/python ]; then echo .venv/bin/python; else echo python3.11; fi)
 
-.PHONY: install test lint format smoke demo k8s-validate cloud-validate production-validate release-package db-upgrade db-validate dev up down
+.PHONY: install install-connectors test test-connectors test-all lint format smoke demo k8s-validate cloud-validate production-validate release-package db-upgrade db-validate dev up down
 
 install:
 	$(PYTHON) -m pip install -e ".[dev]"
 
+install-connectors:
+	$(PYTHON) -m pip install -e ".[dev,all-connectors]"
+
 test:
-	PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 $(PYTHON) -m pytest
+	PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 $(PYTHON) -m pytest -m "not connector_sdks"
+
+test-connectors:
+	AEAI_REQUIRE_CONNECTOR_SDKS=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 $(PYTHON) -m pytest -m connector_sdks
+
+test-all:
+	AEAI_REQUIRE_CONNECTOR_SDKS=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 $(PYTHON) -m pytest
 
 lint:
 	$(PYTHON) -m ruff check src tests scripts
@@ -42,7 +51,11 @@ db-validate:
 	PYTHONPATH=src $(PYTHON) scripts/manage_database.py validate
 
 dev:
-	PYTHONPATH=src $(PYTHON) -m uvicorn aeai_os.api.app:create_app --factory --reload --host 0.0.0.0 --port 8000
+	$(PYTHON) scripts/launch_ai_os.py
+
+.PHONY: dev-api-only
+dev-api-only:
+	PYTHONPATH=src $(PYTHON) -m uvicorn aeai_os.api.app:create_app --factory --reload --reload-dir src --host 0.0.0.0 --port 8000
 
 up:
 	docker compose up --build

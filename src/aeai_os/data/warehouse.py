@@ -264,12 +264,8 @@ class SnowflakeSettings:
             account=required["SNOWFLAKE_ACCOUNT"],
             user=required["SNOWFLAKE_USER"],
             password=required["SNOWFLAKE_PASSWORD"],
-            warehouse=_snowflake_identifier(
-                required["SNOWFLAKE_WAREHOUSE"], "SNOWFLAKE_WAREHOUSE"
-            ),
-            database=_snowflake_identifier(
-                required["SNOWFLAKE_DATABASE"], "SNOWFLAKE_DATABASE"
-            ),
+            warehouse=_snowflake_identifier(required["SNOWFLAKE_WAREHOUSE"], "SNOWFLAKE_WAREHOUSE"),
+            database=_snowflake_identifier(required["SNOWFLAKE_DATABASE"], "SNOWFLAKE_DATABASE"),
             schema=_snowflake_identifier(required["SNOWFLAKE_SCHEMA"], "SNOWFLAKE_SCHEMA"),
             role=_snowflake_identifier(role, "SNOWFLAKE_ROLE") if role else None,
             connect_timeout_seconds=_parse_positive_int(
@@ -314,10 +310,7 @@ class SnowflakeWarehouseConnector:
         parameters = _merge_parameters(
             reference.parameters, {_INTERNAL_LIMIT_PARAMETER: effective_limit}
         )
-        query = (
-            f"SELECT * FROM {self._source_sql(reference)} "
-            f"LIMIT %({_INTERNAL_LIMIT_PARAMETER})s"
-        )
+        query = f"SELECT * FROM {self._source_sql(reference)} LIMIT %({_INTERNAL_LIMIT_PARAMETER})s"
         return self.execute_query(query, parameters or None).rows
 
     def describe(self, reference: WarehouseDatasetReference) -> list[WarehouseColumn]:
@@ -476,6 +469,7 @@ class WarehouseDatasetAdapter:
         self.reference = reference
         self.row_limit = row_limit
         self._rows: list[dict[str, str]] | None = None
+        self.source_warning: str | None = None
         self._columns: list[str] | None = None
 
     def columns(self) -> list[str]:
@@ -494,8 +488,23 @@ class WarehouseDatasetAdapter:
 
     def rows(self) -> list[dict[str, str]]:
         if self._rows is None:
-            rows = self.connector.fetch_rows(self.reference, limit=max(self.row_limit, 0))
-            self._rows = [_stringify_row(row) for row in rows]
+            # Probe one extra row when the connector allows it. A provider may
+            # impose a tighter cap, in which case completeness is unknown.
+            limit = max(self.row_limit, 0)
+            settings = getattr(self.connector, "settings", self.connector)
+            cap = getattr(settings, "row_limit", None)
+            rows = self.connector.fetch_rows(self.reference, limit=limit + 1)
+            if len(rows) > limit:
+                self.source_warning = (
+                    f"Partial warehouse data. Results cover only {limit:,} loaded rows. "
+                    "The source contains more rows."
+                )
+            elif isinstance(cap, int) and len(rows) == cap:
+                self.source_warning = (
+                    f"Possible partial warehouse data. The connector reached its {cap:,}-row "
+                    "limit. Results may exclude additional rows."
+                )
+            self._rows = [_stringify_row(row) for row in rows[:limit]]
         return [dict(row) for row in self._rows]
 
     def aggregate_sum_by(self, group_column: str, value_column: str) -> dict[str, float]:
@@ -534,11 +543,45 @@ class WarehouseConnectorRegistry:
         return self.get(reference.normalized_source, reference)
 
 
+WAREHOUSE_SOURCES = {
+    "sqlite",
+    "duckdb",
+    "snowflake",
+    "postgres",
+    "postgresql",
+    "mysql",
+    "bigquery",
+    "databricks",
+}
+
+
 def default_warehouse_registry(env: Mapping[str, str] | None = None) -> WarehouseConnectorRegistry:
+    from aeai_os.data.enterprise_warehouses import (
+        BigQueryWarehouseConnector,
+        DatabricksWarehouseConnector,
+        DuckDBWarehouseConnector,
+        MySQLWarehouseConnector,
+        PostgresWarehouseConnector,
+    )
+
     registry = WarehouseConnectorRegistry()
     registry.register_factory("sqlite", SqliteWarehouseConnector.from_reference)
+    registry.register_factory("duckdb", DuckDBWarehouseConnector.from_reference)
     registry.register_factory(
         "snowflake", lambda _reference: SnowflakeWarehouseConnector.from_env(env)
+    )
+    registry.register_factory(
+        "postgres", lambda _reference: PostgresWarehouseConnector.from_env(env)
+    )
+    registry.register_factory(
+        "postgresql", lambda _reference: PostgresWarehouseConnector.from_env(env)
+    )
+    registry.register_factory("mysql", lambda _reference: MySQLWarehouseConnector.from_env(env))
+    registry.register_factory(
+        "bigquery", lambda _reference: BigQueryWarehouseConnector.from_env(env)
+    )
+    registry.register_factory(
+        "databricks", lambda _reference: DatabricksWarehouseConnector.from_env(env)
     )
     return registry
 
@@ -559,12 +602,12 @@ def dataset_reference_from_metadata(
 def is_warehouse_dataset(uri: str | None, metadata: Mapping[str, Any] | None = None) -> bool:
     metadata = metadata or {}
     source = _metadata_source(metadata)
-    if source in {"sqlite", "snowflake"}:
+    if source in WAREHOUSE_SOURCES:
         return True
     if str(metadata.get("source", "")).strip().lower() == "warehouse":
         return True
     if uri:
-        return urlparse(uri).scheme.lower() in {"sqlite", "snowflake"}
+        return urlparse(uri).scheme.lower() in WAREHOUSE_SOURCES
     return False
 
 
@@ -573,16 +616,21 @@ def warehouse_reference_from_metadata(
 ) -> WarehouseDatasetReference:
     metadata = metadata or {}
     parsed = urlparse(uri or "")
-    uri_source = parsed.scheme.lower() if parsed.scheme.lower() in {"sqlite", "snowflake"} else None
+    scheme = parsed.scheme.lower()
+    uri_source = (
+        ("postgres" if scheme == "postgresql" else scheme) if scheme in WAREHOUSE_SOURCES else None
+    )
     source = _metadata_source(metadata) or uri_source
     if not source:
         raise WarehouseConnectorError("Dataset metadata does not identify a warehouse source.")
+    if source == "postgresql":
+        source = "postgres"
 
     table = _metadata_value(metadata, "table", "warehouse_table")
     query = _metadata_value(metadata, "query", "warehouse_query")
-    database = _metadata_value(metadata, "database", "warehouse_database")
-    schema = _metadata_value(metadata, "schema", "warehouse_schema")
-    database_path = _metadata_value(metadata, "database_path", "sqlite_path")
+    database = _metadata_value(metadata, "database", "warehouse_database", "project_id", "catalog")
+    schema = _metadata_value(metadata, "schema", "warehouse_schema", "dataset")
+    database_path = _metadata_value(metadata, "database_path", "sqlite_path", "duckdb_path")
     credential_profile_id = _metadata_value(
         metadata,
         "credential_profile_id",
@@ -590,16 +638,22 @@ def warehouse_reference_from_metadata(
         "connector_profile",
     )
 
-    if source == "sqlite" and parsed.scheme.lower() == "sqlite":
+    if source in {"sqlite", "duckdb"} and scheme in {"sqlite", "duckdb"}:
         database_path = database_path or _sqlite_path_from_uri(parsed)
         table = table or unquote(parsed.fragment or "")
         table = table or parse_qs(parsed.query).get("table", [""])[0] or None
         query = query or parse_qs(parsed.query).get("query", [""])[0] or None
 
-    if source == "snowflake" and parsed.scheme.lower() == "snowflake":
+    if (
+        source in {"snowflake", "postgres", "mysql", "bigquery", "databricks"}
+        and scheme in WAREHOUSE_SOURCES
+    ):
         relation = _snowflake_relation_from_uri(parsed)
         if relation and not table:
-            database, schema, table = relation
+            rel_db, rel_schema, rel_table = relation
+            database = database or rel_db
+            schema = schema or rel_schema
+            table = rel_table
         query = query or parse_qs(parsed.query).get("query", [""])[0] or None
 
     return WarehouseDatasetReference(
@@ -639,8 +693,8 @@ def _metadata_source(metadata: Mapping[str, Any]) -> str | None:
     ]
     for candidate in candidates:
         normalized = _normalize_source(str(candidate)) if candidate else ""
-        if normalized in {"sqlite", "snowflake"}:
-            return normalized
+        if normalized in WAREHOUSE_SOURCES:
+            return "postgres" if normalized == "postgresql" else normalized
     return None
 
 
@@ -664,11 +718,17 @@ def _metadata_parameters(metadata: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _default_credential_profile(source: str) -> str | None:
-    if source == "snowflake":
-        return "snowflake-default"
-    if source == "sqlite":
-        return "local-filesystem"
-    return None
+    defaults = {
+        "snowflake": "snowflake-default",
+        "sqlite": "local-filesystem",
+        "duckdb": "local-filesystem",
+        "postgres": "postgres-default",
+        "postgresql": "postgres-default",
+        "mysql": "mysql-default",
+        "bigquery": "bigquery-default",
+        "databricks": "databricks-default",
+    }
+    return defaults.get(source)
 
 
 def _normalize_source(source: str) -> str:

@@ -59,7 +59,7 @@ class InvestigationSummaryResponse(BaseModel):
     resolved: int
     critical: int
     high: int
-    risk_exposure: float
+    risk_exposure: float | None
     risk_exposure_by_currency: dict[str, float]
 
 
@@ -124,13 +124,32 @@ def build_investigations_router(
             resolved=sum(case.status == "resolved" for case in cases),
             critical=sum(case.severity == "critical" for case in cases),
             high=sum(case.severity == "high" for case in cases),
-            risk_exposure=round(
-                sum(case.amount for case in cases if case.status != "dismissed"), 4
-            ),
+            risk_exposure=round(sum(exposure_by_currency.values()), 4)
+            if len(exposure_by_currency) <= 1
+            else None,
             risk_exposure_by_currency={
                 currency: round(amount, 4)
                 for currency, amount in sorted(exposure_by_currency.items())
             },
+        )
+
+    # Upgrade 11: read-only intelligence and workspace health; tenant scoped.
+    @router.get("/intelligence-overview")
+    def intelligence_overview(user: RunReader) -> dict[str, Any]:
+        from aeai_os.intelligence.overview import build_overview
+
+        return build_overview(repository, artifact_store, user)
+
+    @router.get("/workspace-health")
+    def get_workspace_health(user: RunReader) -> dict[str, Any]:
+        from aeai_os.intelligence.overview import workspace_health
+
+        return workspace_health(
+            repository,
+            user,
+            repository_backend=(
+                "sqlalchemy" if hasattr(repository, "_session_factory") else "memory"
+            ),
         )
 
     @router.get("/{run_id}/{anomaly_id}", response_model=InvestigationResponse)
