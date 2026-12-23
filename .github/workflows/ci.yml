@@ -39,6 +39,9 @@ jobs:
       - name: Test
         run: make test
 
+      - name: PostgreSQL payment, catalog and worker integration
+        run: bash scripts/test_payment_postgres.sh
+
       - name: Smoke check
         run: make smoke
 
@@ -83,3 +86,10 @@ jobs:
         working-directory: frontend
       - run: npm run build
         working-directory: frontend
+      - name: Exercise payment review in Chrome
+        run: |
+          /opt/homebrew/bin/python3.11 -m venv --clear "$RUNNER_TEMP/aeai-payment-ui"
+          export PYTHON="$RUNNER_TEMP/aeai-payment-ui/bin/python"
+          make install
+          cd frontend
+          npm run test:payments

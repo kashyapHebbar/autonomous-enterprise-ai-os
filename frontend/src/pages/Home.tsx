@@ -145,6 +145,7 @@ export default function Home() {
     },
   ];
   const actions = [
+    { title: 'Review payments', path: '/payment-review', icon: ShieldCheck, tone: 'iris' },
     { title: 'Browse results', path: '/artifacts', icon: FileStack, tone: 'mint' },
     { title: 'Explore data', path: '/data/explore', icon: Database, tone: 'mint' },
     { title: 'Ask AI Analyst', path: '/analyst', icon: MessageCircle, tone: 'iris' },

@@ -21,6 +21,7 @@ from aeai_os.data.cloud import read_csv, save_snapshot
 from aeai_os.data.sources import DataSourceRegistry
 from aeai_os.monitoring.store import MonitorStore
 from aeai_os.schemas.enums import ArtifactType, RunStatus
+from aeai_os.security.workspaces import deployed
 from aeai_os.workflows.dynamic import execute_dynamic_workflow
 
 
@@ -316,6 +317,8 @@ def execute_claim(
     run_id = None
     fingerprint = None
     try:
+        if deployed() and monitor["source_id"].startswith("s3://"):
+            raise ValueError("Register a workspace-scoped cloud source before scheduling.")
         source = (
             download_s3_snapshot(monitor["source_id"], artifact_root)
             if monitor["source_id"].startswith("s3://")
@@ -338,7 +341,9 @@ def execute_claim(
         ):
             store.finish(monitor, status="skipped", fingerprint=fingerprint)
             return {"status": "skipped", "reason": "No changes in registered dataset"}
-        previous = store.last_completed(monitor["id"])
+        previous = store.last_completed(
+            monitor["id"], monitor["organization_id"], monitor["workspace_id"]
+        )
         run = repository.create_run(
             task=monitor["task"],
             metadata={
@@ -356,7 +361,9 @@ def execute_claim(
         metadata = source.dataset_metadata()
         if snapshot is not None:
             stored = save_snapshot(artifact_store, run_id, uri, snapshot)
-            metadata.update(stored.metadata, source="cloud_snapshot", format="csv")
+            metadata.update(
+                stored.metadata, source="cloud_snapshot", format="csv", snapshot_sha256=fingerprint
+            )
             uri = stored.uri
         repository.add_artifact(
             run_id=run_id,

@@ -4,6 +4,7 @@ import asyncio
 import json
 from collections.abc import Iterable
 from copy import deepcopy
+from hashlib import sha256
 from pathlib import Path
 from typing import Annotated, Any
 from urllib.parse import urlparse
@@ -208,7 +209,12 @@ def build_runs_router(
         if request.dataset_uri:
             check_input(actor, request.dataset_uri)
         if data_source:
-            check_input(actor, data_source.dataset_uri, data_source.source_type)
+            check_input(
+                actor,
+                data_source.dataset_uri,
+                data_source.source_type,
+                installed=bool(data_source.metadata.get("installation_id")),
+            )
         if private_member(actor):
             request.metadata = {
                 k: v
@@ -246,6 +252,8 @@ def build_runs_router(
             ).strip()
             try:
                 installation = connector_registry.get_installation(inst_id, actor.organization_id)
+                if installation.workspace_id not in {None, actor.workspace_id}:
+                    raise HTTPException(404, "Connector installation not found.")
                 snapshot = ConnectorExplorer(connector_registry).download_object_bytes(
                     installation, asset_id
                 )
@@ -284,6 +292,7 @@ def build_runs_router(
                     **stored.metadata,
                     **run_metadata,
                     "source": "cloud_snapshot",
+                    "snapshot_sha256": sha256(snapshot).hexdigest(),
                     "format": snapshot_ext.lstrip("."),
                     "filename": filename,
                     "size_bytes": len(snapshot),
@@ -296,8 +305,8 @@ def build_runs_router(
                 artifact_type=ArtifactType.DATASET,
                 uri=request.dataset_uri,
                 metadata={
-                    "source": "reference",
                     **request.metadata,
+                    "source": "reference",
                     **_tenant_metadata(actor),
                 },
             )
@@ -1510,9 +1519,9 @@ def build_runs_router(
             artifact_type=ArtifactType.DATASET,
             uri=request.uri,
             metadata={
+                **request.metadata,
                 "source": "reference",
                 "format": request.format,
-                **request.metadata,
             },
         )
         _record_audit_event(
@@ -1571,6 +1580,7 @@ def build_runs_router(
                 "size_bytes": len(payload),
                 "format": extension.lstrip("."),
                 **stored_dataset.metadata,
+                "snapshot_sha256": sha256(payload).hexdigest(),
             },
         )
         _record_audit_event(

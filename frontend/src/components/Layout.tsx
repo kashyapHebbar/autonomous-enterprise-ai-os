@@ -5,6 +5,7 @@ import {
   Activity,
   ArrowRight,
   Bell,
+  ReceiptText,
   BookOpen,
   ChevronRight,
   Database,
@@ -34,6 +35,7 @@ import { updateUiPrefs, useUiPrefs } from '../lib/uiPreferences';
 
 const mainLinks = [
   { path: '/', title: 'Overview', icon: LayoutDashboard },
+  { path: '/payment-review', title: 'Payment Review', icon: ReceiptText },
   { path: '/workflows', title: 'Investigations', icon: Activity },
   { path: '/data', title: 'Data & Connectors', icon: Database },
   { path: '/artifacts', title: 'Deliverables Vault', icon: FileStack },
@@ -193,11 +195,11 @@ export default function Layout() {
         <nav className="sidebar-navigation" aria-label="Main navigation">
           <div className="nav-section">
             <div className="nav-heading">WORKSPACE</div>
-            {navLinks(mainLinks.slice(0, 4))}
+            {navLinks(mainLinks.slice(0, 5))}
           </div>
           <div className="nav-section">
             <div className="nav-heading">INTELLIGENCE</div>
-            {navLinks(mainLinks.slice(4))}
+            {navLinks(mainLinks.slice(5))}
           </div>
           <div className="nav-section">
             <div className="nav-heading">RISK & OPS</div>

@@ -299,6 +299,13 @@ export default function WorkflowDetail() {
         </Link>
         {data && (
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            {data.artifacts.some(a => a.id === data.dataset_artifact_id &&
+              ['upload', 'cloud_snapshot'].includes(String(a.metadata.source)) &&
+              ['csv', 'tsv', 'xlsx'].includes(String(a.metadata.format))) && (
+              <Link className="btn btn-secondary" to={`/payment-review?run=${encodeURIComponent(data.id)}`}>
+                Review payments
+              </Link>
+            )}
             <span className="sota-chip">
               <span
                 className={`live-dot ${connection === 'live' ? '' : 'live-muted'}`}

@@ -65,6 +65,11 @@ class SQLAlchemyRunRepository:
         self._session_factory = session_factory
         self._claim_lock = Lock()
 
+    @property
+    def engine(self) -> Engine:
+        """Share the configured pool with the transactional domain stores."""
+        return self._session_factory.kw["bind"]
+
     @classmethod
     def from_engine(
         cls,
@@ -90,7 +95,7 @@ class SQLAlchemyRunRepository:
                 connect_args={"check_same_thread": False, "timeout": 30},
             )
             if is_sqlite
-            else create_engine(database_url, pool_pre_ping=True)
+            else create_engine(database_url, pool_pre_ping=True, hide_parameters=True)
         )
         if is_sqlite:
 

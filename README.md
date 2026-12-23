@@ -14,6 +14,8 @@ also inspect unfamiliar tabular datasets and run a governed exploratory-analysis
 
 ## What It Demonstrates
 
+- [Payment Review](docs/operations/payment-review.md) compares paid and proposed payments across files,
+  preserves decisions across imports and separates exposure from verified prevention and cash recovered
 - Planner-generated execution graphs with typed nodes and dependencies
 - Repository-backed run state, checkpoints, artifacts, events, and evaluations
 - Warehouse dataset references through SQLite and Snowflake connector abstractions
@@ -48,6 +50,10 @@ flowchart LR
     Viz --> Artifacts
     Report --> Artifacts
     Eval --> Artifacts
+    Exports[AP exports and stored snapshots] --> Ledger[Workspace payment ledger]
+    Ledger --> Rules[Deterministic matching]
+    Rules --> Cases[Payment review and evidence]
+    Cases --> Register[Verified savings by currency]
 ```
 
 ## Quick Start
@@ -96,8 +102,20 @@ Open:
 - Metrics: [http://127.0.0.1:8000/metrics](http://127.0.0.1:8000/metrics)
 - Workflow console: [http://127.0.0.1:8000/app](http://127.0.0.1:8000/app)
 - Investigations: [http://127.0.0.1:8000/app/investigations](http://127.0.0.1:8000/app/investigations)
+- Payment Review: [http://127.0.0.1:8000/app/payment-review](http://127.0.0.1:8000/app/payment-review)
 - Prometheus: [http://127.0.0.1:9090](http://127.0.0.1:9090)
 - Grafana: [http://127.0.0.1:3000](http://127.0.0.1:3000)
+
+## Try Payment Review
+
+In an empty demo workspace, open **Payment Review**, download the
+[example CSV](frontend/public/payment-review-example.csv) and import it. Compare the two Harbor
+Supply entries. One USD 1,000 payment has settled and one is proposed. Only USD 1,000 is at risk.
+The separate EUR case stays in euros. Referral records a review decision. A verified void
+records prevention. Reimporting the file preserves both the decision and the amount.
+
+See the [review guide](docs/operations/payment-review.md) for the data contract, approval rules,
+retention, deployment migrations and the labeled evaluation. The review service cannot move money.
 
 ## Procurement Demo
 

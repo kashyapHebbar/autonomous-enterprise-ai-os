@@ -1,17 +1,18 @@
-"""SQLite-backed monitor definitions, atomic due-job claiming and durable alerts.
-
-The scheduler is a separate opt-in process; API reads never dispatch work.
-This local SQLite control plane is deliberately independent of the run database.
-"""
+"""Durable scheduled reviews with tenant-scoped history and atomic worker claims."""
 
 from __future__ import annotations
 
 import json
 import os
-import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
+
+import sqlalchemy as sa
+
+from aeai_os.storage.job_database import job_engine, upsert, write
+from aeai_os.storage.job_schema_v1 import alerts, monitors, workers
+from aeai_os.storage.job_schema_v1 import monitor_runs as runs
 
 INTERVALS = {"hourly": 3600, "daily": 86400, "weekly": 604800}
 ALERT_STATES = {"open", "acknowledged", "resolved"}
@@ -26,61 +27,21 @@ def _dt(value: str) -> datetime:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
 
+def _tenant(table, org, workspace):
+    return sa.and_(table.c.organization_id == org, table.c.workspace_id == workspace)
+
+
+def _dispatch(monitor):
+    return sa.and_(
+        _tenant(runs, monitor["organization_id"], monitor["workspace_id"]),
+        runs.c.monitor_id == monitor["id"],
+        runs.c.id == monitor["dispatch_id"],
+    )
+
+
 class MonitorStore:
-    def __init__(self, path: str | Path) -> None:
-        self.path = Path(path).expanduser()
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        if self.path.is_symlink():
-            raise ValueError("Monitoring database must not be a symbolic link.")
-        self._initialize()
-
-    def _connect(self):
-        connection = sqlite3.connect(self.path, timeout=20, isolation_level=None)
-        connection.row_factory = sqlite3.Row
-        connection.execute("PRAGMA busy_timeout=20000")
-        connection.execute("PRAGMA foreign_keys=ON")
-        return connection
-
-    def _initialize(self):
-        with self._connect() as db:
-            db.execute("PRAGMA journal_mode=WAL")
-            db.executescript("""
-              CREATE TABLE IF NOT EXISTS monitors (
-                id TEXT PRIMARY KEY, organization_id TEXT NOT NULL, workspace_id TEXT NOT NULL,
-                name TEXT NOT NULL, task TEXT NOT NULL, source_id TEXT NOT NULL,
-                interval TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 0,
-                only_on_change INTEGER NOT NULL DEFAULT 1, ai_escalation INTEGER NOT NULL DEFAULT 0,
-                anomaly_limit INTEGER NOT NULL DEFAULT 1, spend_change_pct REAL NOT NULL DEFAULT 20,
-                minimum_completeness REAL NOT NULL DEFAULT 0.95,
-                last_fingerprint TEXT, last_checked_at TEXT, last_run_id TEXT,
-                next_due_at TEXT NOT NULL, force_once INTEGER NOT NULL DEFAULT 0,
-                created_at TEXT NOT NULL, updated_at TEXT NOT NULL
-              );
-              CREATE INDEX IF NOT EXISTS idx_monitors_due ON monitors(enabled, next_due_at);
-              CREATE TABLE IF NOT EXISTS monitor_runs (
-                id TEXT PRIMARY KEY, monitor_id TEXT NOT NULL REFERENCES monitors(id),
-                organization_id TEXT NOT NULL, workspace_id TEXT NOT NULL,
-                started_at TEXT NOT NULL, finished_at TEXT,
-                status TEXT NOT NULL, fingerprint TEXT, run_id TEXT,
-                metrics_json TEXT NOT NULL DEFAULT '{}', ai_review_json TEXT NOT NULL DEFAULT '{}', error TEXT
-              );
-              CREATE INDEX IF NOT EXISTS idx_monitor_runs ON monitor_runs(monitor_id, started_at);
-              CREATE TABLE IF NOT EXISTS monitoring_alerts (
-                id TEXT PRIMARY KEY, monitor_id TEXT NOT NULL REFERENCES monitors(id),
-                organization_id TEXT NOT NULL, workspace_id TEXT NOT NULL,
-                dispatch_id TEXT NOT NULL, run_id TEXT, rule TEXT NOT NULL,
-                severity TEXT NOT NULL, title TEXT NOT NULL, description TEXT NOT NULL,
-                evidence_json TEXT NOT NULL DEFAULT '{}', status TEXT NOT NULL DEFAULT 'open',
-                created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
-                UNIQUE(monitor_id, dispatch_id, rule)
-              );
-              CREATE INDEX IF NOT EXISTS idx_alerts_tenant ON monitoring_alerts(organization_id, workspace_id, status);
-              CREATE TABLE IF NOT EXISTS monitor_worker (
-                worker_id TEXT PRIMARY KEY, heartbeat_at TEXT NOT NULL
-              );
-            """)  # noqa: E501
-        if os.name == "posix":
-            os.chmod(self.path, 0o600)
+    def __init__(self, path: str | Path | None = None, *, engine: sa.Engine | None = None) -> None:
+        self.engine = job_engine("monitor", path, shared=engine)
 
     @staticmethod
     def _row(row):
@@ -94,6 +55,14 @@ class MonitorStore:
             if key in data:
                 data[key.removesuffix("_json")] = json.loads(data.pop(key))
         return data
+
+    def _many(self, query):
+        with self.engine.connect() as db:
+            return [self._row(row) for row in db.execute(query).mappings()]
+
+    def _one(self, query):
+        with self.engine.connect() as db:
+            return self._row(db.execute(query.limit(1)).mappings().first())
 
     def create(
         self,
@@ -114,125 +83,120 @@ class MonitorStore:
             raise ValueError("Unsupported monitoring interval.")
         now = utcnow()
         monitor_id = f"mon_{uuid4().hex}"
-        with self._connect() as db:
-            count = db.execute(
-                "SELECT count(*) FROM monitors WHERE organization_id=? AND workspace_id=?",
-                (organization_id, workspace_id),
-            ).fetchone()[0]
+        with write(self.engine, "monitor", organization_id, workspace_id) as db:
+            count = db.scalar(
+                sa.select(sa.func.count())
+                .select_from(monitors)
+                .where(_tenant(monitors, organization_id, workspace_id))
+            )
             if count >= 40:
                 raise ValueError("Workspace monitoring limit (40) reached.")
             db.execute(
-                """INSERT INTO monitors (id,organization_id,workspace_id,name,task,source_id,
-                      interval,enabled,only_on_change,ai_escalation,anomaly_limit,spend_change_pct,
-                      minimum_completeness,next_due_at,created_at,updated_at)
-                      VALUES(?,?,?,?,?,?,?,0,?,?,?,?,?,?,?,?)""",
-                (
-                    monitor_id,
-                    organization_id,
-                    workspace_id,
-                    name,
-                    task,
-                    source_id,
-                    interval,
-                    int(only_on_change),
-                    int(ai_escalation),
-                    anomaly_limit,
-                    spend_change_pct,
-                    minimum_completeness,
-                    now,
-                    now,
-                    now,
-                ),
+                monitors.insert().values(
+                    id=monitor_id,
+                    organization_id=organization_id,
+                    workspace_id=workspace_id,
+                    name=name,
+                    task=task,
+                    source_id=source_id,
+                    interval=interval,
+                    enabled=0,
+                    only_on_change=int(only_on_change),
+                    ai_escalation=int(ai_escalation),
+                    anomaly_limit=anomaly_limit,
+                    spend_change_pct=spend_change_pct,
+                    minimum_completeness=minimum_completeness,
+                    next_due_at=now,
+                    created_at=now,
+                    updated_at=now,
+                )
             )
         return self.get(monitor_id, organization_id, workspace_id)
 
     def get(self, monitor_id: str, org: str, workspace: str) -> dict | None:
-        with self._connect() as db:
-            return self._row(
-                db.execute(
-                    "SELECT * FROM monitors WHERE id=? AND organization_id=? AND workspace_id=?",
-                    (monitor_id, org, workspace),
-                ).fetchone()
+        return self._one(
+            sa.select(monitors).where(
+                _tenant(monitors, org, workspace), monitors.c.id == monitor_id
             )
+        )
 
     def list(self, org: str, workspace: str) -> list[dict]:
-        with self._connect() as db:
-            return [
-                self._row(row)
-                for row in db.execute(
-                    "SELECT * FROM monitors WHERE organization_id=? AND workspace_id=? ORDER BY created_at DESC",  # noqa: E501
-                    (org, workspace),
-                ).fetchall()
-            ]
+        return self._many(
+            sa.select(monitors)
+            .where(_tenant(monitors, org, workspace))
+            .order_by(monitors.c.created_at.desc())
+        )
 
     def set_enabled(self, monitor_id: str, org: str, workspace: str, enabled: bool) -> bool:
-        with self._connect() as db:
-            cursor = db.execute(
-                "UPDATE monitors SET enabled=?, updated_at=? WHERE id=? AND organization_id=? AND workspace_id=?",  # noqa: E501
-                (int(enabled), utcnow(), monitor_id, org, workspace),
+        with write(self.engine) as db:
+            return bool(
+                db.execute(
+                    monitors.update()
+                    .where(_tenant(monitors, org, workspace), monitors.c.id == monitor_id)
+                    .values(enabled=int(enabled), updated_at=utcnow())
+                ).rowcount
             )
-            return bool(cursor.rowcount)
 
     def trigger(self, monitor_id: str, org: str, workspace: str) -> bool:
-        with self._connect() as db:
-            cursor = db.execute(
-                "UPDATE monitors SET next_due_at=?, force_once=1, updated_at=? "
-                "WHERE id=? AND organization_id=? AND workspace_id=? AND enabled=1",
-                (utcnow(), utcnow(), monitor_id, org, workspace),
+        with write(self.engine) as db:
+            return bool(
+                db.execute(
+                    monitors.update()
+                    .where(
+                        _tenant(monitors, org, workspace),
+                        monitors.c.id == monitor_id,
+                        monitors.c.enabled == 1,
+                    )
+                    .values(next_due_at=utcnow(), force_once=1, updated_at=utcnow())
+                ).rowcount
             )
-            return bool(cursor.rowcount)
 
     def heartbeat(self, worker_id: str):
-        with self._connect() as db:
+        stmt = upsert(self.engine, workers).values(worker_id=worker_id, heartbeat_at=utcnow())
+        with write(self.engine) as db:
             db.execute(
-                "INSERT OR REPLACE INTO monitor_worker(worker_id,heartbeat_at) VALUES(?,?)",
-                (worker_id, utcnow()),
+                stmt.on_conflict_do_update(
+                    index_elements=["worker_id"], set_={"heartbeat_at": stmt.excluded.heartbeat_at}
+                )
             )
 
     def latest_heartbeat(self) -> str | None:
-        with self._connect() as db:
-            result = db.execute("SELECT max(heartbeat_at) FROM monitor_worker").fetchone()[0]
-            return result
+        with self.engine.connect() as db:
+            return db.scalar(sa.select(sa.func.max(workers.c.heartbeat_at)))
 
     def claim(self, *, limit: int = 2, now: str | None = None) -> list[dict]:
-        """Atomic claim across processes. Advance next_due before executing (at-most-once)."""
+        """Advance next_due before executing. Other PostgreSQL workers skip locked rows."""
         now = now or utcnow()
         claimed = []
-        with self._connect() as db:
-            db.execute("BEGIN IMMEDIATE")
-            try:
-                rows = db.execute(
-                    "SELECT * FROM monitors WHERE enabled=1 AND next_due_at<=? "
-                    "ORDER BY next_due_at LIMIT ?",
-                    (now, max(1, min(limit, 5))),
-                ).fetchall()
-                for row in rows:
-                    record = self._row(row)
-                    next_due = (
-                        _dt(now) + timedelta(seconds=INTERVALS[record["interval"]])
-                    ).isoformat()
-                    dispatch_id = f"dispatch_{uuid4().hex}"
-                    db.execute(
-                        "UPDATE monitors SET next_due_at=?,force_once=0,updated_at=? WHERE id=?",
-                        (next_due, now, record["id"]),
+        with write(self.engine) as db:
+            query = (
+                sa.select(monitors)
+                .where(monitors.c.enabled == 1, monitors.c.next_due_at <= now)
+                .order_by(monitors.c.next_due_at, monitors.c.id)
+                .limit(max(1, min(limit, 5)))
+                .with_for_update(skip_locked=True)
+            )
+            for row in db.execute(query).mappings().all():
+                record = self._row(row)
+                next_due = (_dt(now) + timedelta(seconds=INTERVALS[record["interval"]])).isoformat()
+                dispatch_id = f"dispatch_{uuid4().hex}"
+                db.execute(
+                    monitors.update()
+                    .where(monitors.c.id == record["id"])
+                    .values(next_due_at=next_due, force_once=0, updated_at=now)
+                )
+                db.execute(
+                    runs.insert().values(
+                        id=dispatch_id,
+                        monitor_id=record["id"],
+                        organization_id=record["organization_id"],
+                        workspace_id=record["workspace_id"],
+                        started_at=now,
+                        status="running",
                     )
-                    db.execute(
-                        """INSERT INTO monitor_runs(id,monitor_id,organization_id,workspace_id,
-                                   started_at,status) VALUES(?,?,?,?,?,'running')""",
-                        (
-                            dispatch_id,
-                            record["id"],
-                            record["organization_id"],
-                            record["workspace_id"],
-                            now,
-                        ),
-                    )
-                    record["dispatch_id"] = dispatch_id
-                    claimed.append(record)
-                db.execute("COMMIT")
-            except BaseException:
-                db.execute("ROLLBACK")
-                raise
+                )
+                record["dispatch_id"] = dispatch_id
+                claimed.append(record)
         return claimed
 
     def finish(
@@ -249,48 +213,69 @@ class MonitorStore:
         if status not in {"completed", "skipped", "failed"}:
             raise ValueError("Invalid monitor dispatch status")
         now = utcnow()
-        with self._connect() as db:
-            db.execute(
-                """UPDATE monitor_runs SET finished_at=?,status=?,fingerprint=?,
-                          run_id=?,metrics_json=?,ai_review_json=?,error=? WHERE id=? AND status='running'""",  # noqa: E501
-                (
-                    now,
-                    status,
-                    fingerprint,
-                    run_id,
-                    json.dumps(metrics or {}),
-                    json.dumps(ai_review or {}),
-                    str(error or "")[:300] or None,
-                    monitor["dispatch_id"],
-                ),
+        with write(self.engine) as db:
+            owner = _tenant(monitors, monitor["organization_id"], monitor["workspace_id"])
+            if not db.scalar(
+                sa.select(monitors.c.id)
+                .where(owner, monitors.c.id == monitor["id"])
+                .with_for_update()
+            ):
+                return False
+            result = db.execute(
+                runs.update()
+                .where(_dispatch(monitor), runs.c.status == "running")
+                .values(
+                    finished_at=now,
+                    status=status,
+                    fingerprint=fingerprint,
+                    run_id=run_id,
+                    metrics_json=json.dumps(metrics or {}),
+                    ai_review_json=json.dumps(ai_review or {}),
+                    error=str(error or "")[:300] or None,
+                )
+                .returning(runs.c.started_at)
+            ).scalar_one_or_none()
+            if result is None:
+                return False
+            newer = (
+                sa.select(runs.c.id)
+                .where(
+                    runs.c.monitor_id == monitor["id"],
+                    runs.c.started_at > result,
+                    runs.c.finished_at.is_not(None),
+                )
+                .exists()
             )
+            values = {"last_checked_at": now, "updated_at": now}
+            if run_id is not None:
+                values["last_run_id"] = run_id
+            if status == "completed":
+                values["last_fingerprint"] = fingerprint
             db.execute(
-                """UPDATE monitors SET last_checked_at=?,last_run_id=COALESCE(?,last_run_id),
-                          last_fingerprint=CASE WHEN ?='completed' THEN ? ELSE last_fingerprint END,
-                          updated_at=? WHERE id=?""",
-                (now, run_id, status, fingerprint, now, monitor["id"]),
+                monitors.update()
+                .where(owner, monitors.c.id == monitor["id"], ~newer)
+                .values(**values)
             )
+            return True
 
-    def last_completed(self, monitor_id: str) -> dict | None:
-        with self._connect() as db:
-            row = db.execute(
-                "SELECT * FROM monitor_runs WHERE monitor_id=? AND status='completed' "
-                "ORDER BY finished_at DESC LIMIT 1",
-                (monitor_id,),
-            ).fetchone()
-            return self._row(row)
+    def last_completed(self, monitor_id: str, org: str, workspace: str) -> dict | None:
+        return self._one(
+            sa.select(runs)
+            .where(
+                _tenant(runs, org, workspace),
+                runs.c.monitor_id == monitor_id,
+                runs.c.status == "completed",
+            )
+            .order_by(runs.c.started_at.desc())
+        )
 
     def history(self, monitor_id: str, org: str, workspace: str) -> list[dict]:
-        if self.get(monitor_id, org, workspace) is None:
-            return []
-        with self._connect() as db:
-            return [
-                self._row(row)
-                for row in db.execute(
-                    "SELECT * FROM monitor_runs WHERE monitor_id=? ORDER BY started_at DESC LIMIT 30",  # noqa: E501
-                    (monitor_id,),
-                ).fetchall()
-            ]
+        return self._many(
+            sa.select(runs)
+            .where(_tenant(runs, org, workspace), runs.c.monitor_id == monitor_id)
+            .order_by(runs.c.started_at.desc())
+            .limit(30)
+        )
 
     def create_alert(
         self,
@@ -304,55 +289,50 @@ class MonitorStore:
         run_id: str | None,
     ):
         now = utcnow()
-        with self._connect() as db:
-            db.execute(
-                """INSERT OR IGNORE INTO monitoring_alerts (
-                         id,monitor_id,organization_id,workspace_id,dispatch_id,run_id,
-                         rule,severity,title,description,evidence_json,status,created_at,updated_at)
-                         VALUES(?,?,?,?,?,?,?,?,?,?,?,'open',?,?)""",
-                (
-                    f"alert_{uuid4().hex}",
-                    monitor["id"],
-                    monitor["organization_id"],
-                    monitor["workspace_id"],
-                    monitor["dispatch_id"],
-                    run_id,
-                    rule,
-                    severity,
-                    title[:160],
-                    description[:400],
-                    json.dumps(evidence),
-                    now,
-                    now,
-                ),
+        with write(self.engine) as db:
+            if not db.scalar(sa.select(runs.c.id).where(_dispatch(monitor))):
+                return False
+            stmt = (
+                upsert(self.engine, alerts)
+                .values(
+                    id=f"alert_{uuid4().hex}",
+                    monitor_id=monitor["id"],
+                    organization_id=monitor["organization_id"],
+                    workspace_id=monitor["workspace_id"],
+                    dispatch_id=monitor["dispatch_id"],
+                    run_id=run_id,
+                    rule=rule,
+                    severity=severity,
+                    title=title[:160],
+                    description=description[:400],
+                    evidence_json=json.dumps(evidence),
+                    status="open",
+                    created_at=now,
+                    updated_at=now,
+                )
+                .on_conflict_do_nothing(index_elements=["monitor_id", "dispatch_id", "rule"])
             )
+            return db.scalar(stmt.returning(alerts.c.id)) is not None
 
     def alerts(self, org: str, workspace: str, *, state: str | None = None) -> list[dict]:
         if state is not None and state not in ALERT_STATES:
             raise ValueError("Invalid alert state")
-        with self._connect() as db:
-            clause = " AND status=?" if state else ""
-            params = (org, workspace, state) if state else (org, workspace)
-            return [
-                self._row(row)
-                for row in db.execute(
-                    "SELECT * FROM monitoring_alerts WHERE organization_id=? AND workspace_id=?"
-                    + clause
-                    + " ORDER BY created_at DESC LIMIT 200",
-                    params,
-                ).fetchall()
-            ]
+        query = sa.select(alerts).where(_tenant(alerts, org, workspace))
+        if state:
+            query = query.where(alerts.c.status == state)
+        return self._many(query.order_by(alerts.c.created_at.desc()).limit(200))
 
     def update_alert(self, alert_id: str, org: str, workspace: str, state: str) -> bool:
         if state not in ALERT_STATES:
             raise ValueError("Invalid alert state")
-        with self._connect() as db:
-            cursor = db.execute(
-                "UPDATE monitoring_alerts SET status=?,updated_at=? "
-                "WHERE id=? AND organization_id=? AND workspace_id=?",
-                (state, utcnow(), alert_id, org, workspace),
+        with write(self.engine) as db:
+            return bool(
+                db.execute(
+                    alerts.update()
+                    .where(_tenant(alerts, org, workspace), alerts.c.id == alert_id)
+                    .values(status=state, updated_at=utcnow())
+                ).rowcount
             )
-            return bool(cursor.rowcount)
 
     def summary(self, org: str, workspace: str) -> dict:
         monitors = self.list(org, workspace)

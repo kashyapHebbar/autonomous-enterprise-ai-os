@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from aeai_os.analytics.kpis import _parse_month, _resolve_columns
+from aeai_os.data.currencies import SingleCurrency
 from aeai_os.data.money import normalized_amount
 
 
@@ -109,6 +110,7 @@ def stream_financial_summary(path: str | Path, *, row_limit: int | None = None) 
         if not required.issubset(roles):
             raise ScalingError("Procurement overview needs supplier, category and amount columns.")
         raw_names = dict(zip(fields, raw_fields, strict=True))
+        currency = SingleCurrency(roles["amount"], "currency" in roles, ScalingError)
         for row in reader:
             row_count += 1
             if row_count > max_rows:
@@ -118,7 +120,11 @@ def stream_financial_summary(path: str | Path, *, row_limit: int | None = None) 
             if row_count % 10_000 == 0 and time.perf_counter() - started > max_seconds:
                 raise ScalingError("Scan exceeded time limit; no partial totals were saved.")
             missing_cells += sum(not str(row.get(raw) or "").strip() for raw in raw_fields)
-            amount = _money(row.get(raw_names[roles["amount"]]))
+            value = row.get(raw_names[roles["amount"]])
+            currency.add(
+                value, row.get(raw_names[roles["currency"]]) if "currency" in roles else None
+            )
+            amount = _money(value)
             if amount is None:
                 invalid_amounts += 1
                 continue
@@ -173,6 +179,7 @@ def stream_financial_summary(path: str | Path, *, row_limit: int | None = None) 
         ],
         "source": {"size_bytes": original.st_size, "last_modified_ns": original.st_mtime_ns},
         "column_roles": roles,
+        "currency": currency.code or None,
         "metrics": {
             "rows_scanned": row_count,
             "valid_amount_rows": valid_amounts,

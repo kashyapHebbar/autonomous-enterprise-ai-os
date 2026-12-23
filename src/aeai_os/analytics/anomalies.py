@@ -18,26 +18,27 @@ def detect_procurement_anomalies(rows: list[dict[str, Any]]) -> dict[str, Any]:
     q1 = _percentile(amounts, 0.25)
     q3 = _percentile(amounts, 0.75)
     amount_threshold = q3 + 1.5 * (q3 - q1) if len(amounts) >= 4 else float("inf")
-    invoice_counts = Counter(
-        _normalized(row.get("invoice_id")) for row in rows if _normalized(row.get("invoice_id"))
-    )
-    transaction_counts = Counter(_transaction_fingerprint(row) for row in rows)
+    invoice_counts = _posting_counts(rows, _invoice_key)
+    transaction_counts = _posting_counts(rows, _transaction_fingerprint)
     supplier_amounts: dict[str, list[float]] = defaultdict(list)
     supplier_counts: Counter[str] = Counter()
-    split_groups: dict[tuple[str, str, str], list[dict[str, Any]]] = defaultdict(list)
+    split_groups: dict[tuple[str, str, str, str], list[dict[str, Any]]] = defaultdict(list)
     for row in rows:
         supplier = str(row.get("supplier") or "<missing>")
         supplier_amounts[supplier].append(float(row["amount"]))
         supplier_counts[supplier] += 1
         date = _normalized(row.get("date"))
         if date:
-            split_groups[(supplier, str(row.get("category") or "<missing>"), date)].append(row)
+            split_groups[
+                (row.get("entity") or "", supplier, str(row.get("category") or "<missing>"), date)
+            ].append(row)
 
     baselines = {name: median(values) for name, values in supplier_amounts.items()}
     split_rows = {
         int(row["row_number"])
         for group in split_groups.values()
-        if _looks_like_split_purchase(group, q3)
+        if len({(r.get("source"), r.get("posting_id") or r["row_number"]) for r in group}) >= 3
+        and _looks_like_split_purchase(group, q3)
         for row in group
     }
 
@@ -49,7 +50,7 @@ def detect_procurement_anomalies(rows: list[dict[str, Any]]) -> dict[str, Any]:
             row_count=len(rows),
             amount_threshold=amount_threshold,
             q3=q3,
-            invoice_count=invoice_counts[_normalized(row.get("invoice_id"))],
+            invoice_count=invoice_counts[_invoice_key(row)],
             fingerprint_count=transaction_counts[_transaction_fingerprint(row)],
             supplier_count=supplier_counts[supplier],
             supplier_baseline=baselines[supplier],
@@ -163,7 +164,7 @@ def score_transaction(
         return None
     return {
         "id": f"anomaly-row-{row['row_number']}",
-        **row,
+        **{k: v for k, v in row.items() if k not in {"entity", "source", "posting_id"}},
         "amount": round(amount, 4),
         "risk_score": score,
         "severity": _severity(score),
@@ -206,8 +207,32 @@ def _result(
     }
 
 
-def _transaction_fingerprint(row: dict[str, Any]) -> tuple[str, str, str, float]:
+def _posting_counts(rows, group):
+    """Invoice lines belong to one posting. Without a posting ID each row stands alone."""
+    counts = Counter()
+    seen = set()
+    for row in rows:
+        group_key = group(row)
+        if row.get("posting_id"):
+            identity = (group_key, row.get("source"), row["posting_id"])
+            if identity in seen:
+                continue
+            seen.add(identity)
+        counts[group_key] += 1
+    return counts
+
+
+def _invoice_key(row):
+    reference = "".join(c for c in _normalized(row.get("invoice_id")) if c.isalnum())
+    supplier = _normalized(row.get("supplier"))
+    if not reference or supplier in {"", "<missing>"}:
+        return ("unmatched", row["row_number"])
+    return (row.get("entity"), supplier, reference)
+
+
+def _transaction_fingerprint(row: dict[str, Any]) -> tuple[str, str, str, str, float]:
     return (
+        row.get("entity") or "",
         _normalized(row.get("supplier")),
         _normalized(row.get("category")),
         _normalized(row.get("date")),

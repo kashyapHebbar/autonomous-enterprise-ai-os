@@ -31,6 +31,7 @@ export default defineConfig({
         '/data-sources',
         '/connectors',
         '/investigations',
+        '/payment-review',
         '/admin',
         '/health',
         '/metrics',

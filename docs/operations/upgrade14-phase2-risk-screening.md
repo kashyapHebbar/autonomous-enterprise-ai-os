@@ -1,6 +1,6 @@
 # Upgrade 14 — Phase 2: disk-backed risk screening
 
-This feature is **separate from** the six-agent full analytical workflow and Upgrade 14 Phase 1's financial overview. It performs bounded rule-based pattern screening using SQLite spool tables, a managed local worker, and a user-initiated job API. No Hugging Face inference is performed by this worker.
+This worker performs bounded rule-based pattern screening independently of the six-agent workflow and the financial overview. Local development uses SQLite spool tables. With a PostgreSQL run repository, jobs, checkpoints and spool rows share PostgreSQL. The risk worker makes no inference calls.
 
 ## Launch / user flow
 
@@ -8,7 +8,7 @@ This feature is **separate from** the six-agent full analytical workflow and Upg
 2. Open `/app/scale`, choose an authorized CSV investigation, then click **Start risk screening**.
 3. The UI polls `GET /scaling/runs/{run_id}/risk-scan` every 2.5 seconds. Start, cancel and resume are authenticated workspace-scoped POST endpoints.
 4. A cancellation is cooperative at checkpoint boundaries (500 source records); a cancelled/interrupted scan can resume from its last committed checkpoint, provided the source file fingerprint is unchanged. Resumption skips previously committed CSV rows (O(checkpoint size) startup) and **does not re-add them**.
-5. A crashed worker is eligible for recovery after a 120-second stale lease. The database is local SQLite; it is **not suitable for multi-host workers or network shares**. Deploy to shared databases/volumes only after replacing this spool with a durable distributed execution design.
+5. A crashed worker is eligible for recovery after a 120-second stale lease. Use local SQLite on one host only. For multiple hosts, use PostgreSQL and give every worker access to the same authorized input files at the same paths. See [deployment and migration notes](payment-review.md#deployment).
 
 ## Supported signals (aggregate counts, not verified fraud)
 

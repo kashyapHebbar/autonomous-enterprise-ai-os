@@ -84,7 +84,7 @@ def get_settings() -> AppSettings:
     _active_provider = os.getenv("AEAI_LLM_PROVIDER", "huggingface").strip().lower()
     return AppSettings(
         service_name=os.getenv("AEAI_SERVICE_NAME", "autonomous-enterprise-ai-os"),
-        environment=os.getenv("AEAI_ENV", "local"),
+        environment=os.getenv("AEAI_ENV", "local").strip(),
         api_port=int(os.getenv("AEAI_API_PORT", "8000")),
         artifact_root=os.getenv("AEAI_ARTIFACT_ROOT", "artifacts"),
         artifact_storage_backend=os.getenv("AEAI_ARTIFACT_STORAGE_BACKEND", "local"),

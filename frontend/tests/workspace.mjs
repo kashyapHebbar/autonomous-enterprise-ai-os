@@ -28,6 +28,7 @@ try {
     'operations',
     'scale',
     'investigations',
+    'payment-review',
     'usage',
     'settings',
     'governance',
