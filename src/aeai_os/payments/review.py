@@ -19,7 +19,7 @@ from aeai_os.payments.domain import (
     money,
     units,
 )
-from aeai_os.payments.imports import ingest
+from aeai_os.payments.imports import ingest, reconcile_dispute
 from aeai_os.payments.store import Ledger, now
 from aeai_os.security.auth import AuthPermission
 from aeai_os.security.redaction import redact_text
@@ -279,6 +279,7 @@ def decide(ledger: Ledger, ident: str, request: Decision, *, independent: bool) 
         raise Conflict("The underlying match is no longer active.")
     reason = redact_text(clean(request.reason, limit=500))
     who = case["assignee"]
+    changed_offset = None
     audit = {"reason": reason, "previous": state}
     if action == "assign":
         who = redact_text(clean(request.assignee))
@@ -307,6 +308,8 @@ def decide(ledger: Ledger, ident: str, request: Decision, *, independent: bool) 
         if independent and ledger.actor.id == item["submitted_by"]:
             raise PermissionError("Another approver must review this evidence.")
         item["state"] = "verified" if action == "verify" else "disputed"
+        if action == "dispute":
+            changed_offset = item["id"]
         ledger.update(
             db.outcomes,
             item["id"],
@@ -334,6 +337,8 @@ def decide(ledger: Ledger, ident: str, request: Decision, *, independent: bool) 
         if not reopen and case["state"] != "dismissed":
             reopen = [o for o in case["outcomes"] if o["state"] == "disputed"][-1:]
         for item in reopen:
+            if item["state"] == "disputed":
+                changed_offset = item["id"]
             ledger.update(
                 db.outcomes, item["id"], state="pending", verified_by=None, verified_at=None
             )
@@ -346,4 +351,6 @@ def decide(ledger: Ledger, ident: str, request: Decision, *, independent: bool) 
         db.cases, ident, state=state, assignee=who, version=case["version"] + 1, updated_at=now()
     )
     ledger.event(ident, action, status=state, **audit)
+    if changed_offset:
+        reconcile_dispute(ledger, changed_offset)
     return detail(ledger, ident)

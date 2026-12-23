@@ -211,8 +211,9 @@ def find_exceptions(postings: list[Posting], linked: dict[str, list[Posting]]) -
         scope = (p.entity, p.currency, p.amount, p.installment_id)
         ref = token(p.invoice_id)
         best = None
-        if p.invoice_ref in limits:
-            left = max(0, limits[p.invoice_ref] - allocated[p.invoice_ref])
+        total = limits.get(p.invoice_ref)
+        if total is not None:
+            left = max(0, total - allocated[p.invoice_ref])
             excess = max(0, p.amount - left)
             if excess:
                 best = Finding(
@@ -228,7 +229,11 @@ def find_exceptions(postings: list[Posting], linked: dict[str, list[Posting]]) -
             if net:
                 first.setdefault(p.invoice_ref, p)
                 allocated[p.invoice_ref] += net
-        else:
+        # A full bill in a different system can have a different invoice key
+        # (source-local vendor ID or date drift). Still compare it with other
+        # full payments. Leave partial installments to their own allocation.
+        full = total is None or p.amount == total
+        if not best and full:
             for i, candidate in enumerate(candidates.lookup(scope, ref)):
                 if i >= 6000:
                     raise ReviewError("Too many ambiguous matches for one invoice reference.")
@@ -252,7 +257,7 @@ def find_exceptions(postings: list[Posting], linked: dict[str, list[Posting]]) -
         if best and best.excess:
             findings.append(best)
         # Do not propagate a possible typo as a second independent baseline.
-        if net and not best:
+        if net and not best and full:
             candidates.add(scope, ref, p)
             if amounts:
                 unapplied[p.id] = amounts

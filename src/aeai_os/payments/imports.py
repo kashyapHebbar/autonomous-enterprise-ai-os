@@ -152,7 +152,7 @@ def _record_finding(
         remaining -= allowed
         previous = existing.get(adj.id)
         if previous:
-            if changed:
+            if changed or previous["amount_minor"] != allowed:
                 ledger.update(
                     db.outcomes,
                     adj.id,
@@ -161,6 +161,7 @@ def _record_finding(
                     verified_by=None,
                     verified_at=None,
                 )
+                pending = pending or bool(allowed)
             continue
         if not allowed:
             continue
@@ -232,6 +233,33 @@ def _refresh_cases(
     return len(new)
 
 
+def _stored_postings(ledger: Ledger) -> tuple[dict[str, Posting], dict[str, str]]:
+    documents = {}
+    creators = {}
+    # Rebuild from the ordered canonical ledger, never from a truncated report.
+    stored = ledger.conn.execute(
+        ledger.query(db.postings)
+        .with_only_columns(db.postings.c.id, db.postings.c.document, db.imports.c.actor)
+        .join(
+            db.imports,
+            (db.imports.c.id == db.postings.c.import_id)
+            & (db.imports.c.scope_id == db.postings.c.scope_id),
+        )
+        .order_by(db.postings.c.position)
+    )
+    for ident, document, actor in stored:
+        documents[ident] = Posting(**document)
+        creators[ident] = actor
+    return documents, creators
+
+
+def reconcile_dispute(ledger: Ledger, evidence_id: str) -> None:
+    """Rejecting or reinstating an offset can change other installments on the bill."""
+    origin = ledger.get(db.postings, evidence_id)["import_id"]
+    documents, creators = _stored_postings(ledger)
+    _refresh_cases(ledger, list(documents.values()), origin, creators)
+
+
 def ingest(ledger: Ledger, rows: list[Posting], *, run_id: str | None = None) -> dict:
     batch_id = uuid4().hex
     digest = key(sorted(key(p.content()) for p in rows))
@@ -272,22 +300,7 @@ def ingest(ledger: Ledger, rows: list[Posting], *, run_id: str | None = None) ->
     )
     if not prior:
         position = ledger.workspace()["sequence"]
-        documents = {}
-        creators = {}
-        # Rebuild from the ordered canonical ledger, never from a truncated report.
-        stored = ledger.conn.execute(
-            ledger.query(db.postings)
-            .with_only_columns(db.postings.c.id, db.postings.c.document, db.imports.c.actor)
-            .join(
-                db.imports,
-                (db.imports.c.id == db.postings.c.import_id)
-                & (db.imports.c.scope_id == db.postings.c.scope_id),
-            )
-            .order_by(db.postings.c.position)
-        )
-        for ident, document, actor in stored:
-            documents[ident] = Posting(**document)
-            creators[ident] = actor
+        documents, creators = _stored_postings(ledger)
         additions = []
         for p in rows:
             old = documents.get(p.id)

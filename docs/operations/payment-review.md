@@ -70,8 +70,10 @@ The review history records actors, times and reasons.
   is considered within seven days for references of 5–32 characters. A single digit replaced
   by another digit is excluded. Scores rank review candidates and have no probability meaning.
 - For declared totals, keep the same supplier identity, invoice reference, date, contract and
-  currency on all installments. Only the amount over the bill total is flagged. Linked
-  corrections reduce the baseline. A change to material evidence can reopen or supersede a case.
+  currency on all installments. Only the amount over the bill total is flagged. Full payments
+  are still compared across sources when the invoice date or vendor ID differs. Disputing or
+  reinstating a credit recalculates the affected installments in the same transaction.
+  A change to material evidence can reopen or supersede a case.
 - Amounts use integer minor units and exact decimal formatting. The register keeps currencies
   separate without currency conversion. Potential exposure, pending evidence and verified
   prevention are distinct. Only verified refunds count as **cash recovered**. Verified credits
@@ -89,7 +91,7 @@ describe the workspace.
 
 | Access | Routes |
 | --- | --- |
-| Read | `GET /payment-review`, `GET /cases/{id}`, `GET /register.csv` |
+| Read | GET at the prefix itself, `GET /cases/{id}`, `GET /register.csv` |
 | Write | `POST /imports` (multipart), `POST /imports/records` (JSON object with `source` and `records`), `POST /imports/runs/{id}` |
 | Write | `POST /cases/{id}/decisions` with `assign`, `refer`, `dismiss`, `evidence` or `reopen` |
 | Approve | Same decision endpoint with `verify` or `dispute` and an `outcome_id`. Reopening financial evidence requires both write and approve. |

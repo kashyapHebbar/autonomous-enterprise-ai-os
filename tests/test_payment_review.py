@@ -517,6 +517,35 @@ def test_bulk_matching_and_search_both_sides(client):
     assert client.get(ROOT, params={"search": "%"}).json()["matched"] == 0
 
 
+def test_dispute_immediately_recalculates_installments_and_reopen_reverses_it(client):
+    def installment(posting_id, amount):
+        return {**PAID, "invoice_total": "1000", "amount": amount, "posting_id": posting_id}
+
+    send(
+        client,
+        installment("A", "600"),
+        installment("B", "600"),
+        {
+            **installment("CREDIT", "600"),
+            "related_posting_id": "B",
+            "payment_status": "credit",
+            "evidence_ref": "CR-1",
+        },
+        installment("C", "200"),
+    )
+    initial = report(client)
+    assert initial["total"] == 1 and initial["currencies"]["USD"]["pending"] == "200.00"
+    case = client.get(ROOT + "/cases/" + initial["cases"][0]["id"]).json()
+    disputed = decision(client, case, "dispute", outcome_id=case["outcomes"][0]["id"])
+    # Without the credit, both B and C exceed the total by 200 each.
+    assert report(client)["currencies"]["USD"]["possible"] == "400.00"
+    assert report(client)["open"] == 2
+    decision(client, disputed, "reopen")
+    after = report(client)
+    assert after["open"] == 1 and after["counts"]["superseded"] == 1
+    assert after["currencies"] == initial["currencies"]
+
+
 def test_corrections_are_separated_from_returned_cash(client):
     send(client, PAID, dict(EXTRA, payment_status="paid"))
     case = decision(client, report(client)["cases"][0], "refer")
@@ -541,7 +570,7 @@ def test_versioned_payment_evaluation_tracks_misses_amounts_and_false_alarms():
 
     fixture = json.loads(EXAMPLES.read_text())
     result = evaluate(fixture)
-    assert result["scenarios"] >= 28 and result["true_positives"] >= 15
+    assert result["scenarios"] >= 31 and result["true_positives"] >= 17
     assert not result["false_positives"] and not result["missed"] and not result["wrong_amounts"]
     fixture["cases"][0]["expected"] = {"wrong": "USD 10.00"}
     fixture["cases"][1]["expected"] = {"B": "USD 0.01"}
