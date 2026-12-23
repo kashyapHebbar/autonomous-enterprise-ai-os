@@ -1,7 +1,8 @@
 # Upgrade 12 — Autonomous Intelligence Monitoring
 
-This upgrade is **opt-in** and designed for a single-developer local workspace.
-Its monitoring control plane is persisted in SQLite independently of the SQLAlchemy run repository.
+Monitoring is **opt-in**. This guide describes local development with SQLite.
+When the run repository uses PostgreSQL, monitors, alerts, leases and the source catalog
+share that database. See the [deployment and migration notes](payment-review.md#deployment).
 It does not require an open browser. By default, scheduled jobs use deterministic analytics and make **no Hugging Face calls**.
 
 ## Implemented
@@ -9,7 +10,7 @@ It does not require an open browser. By default, scheduled jobs use deterministi
 - `GET /monitoring/summary`, monitor create/list/enable/pause/manual trigger/history, alert list/acknowledge/resolve.
 - Workspace-scoped authorization: monitor creation/actions need `runs:write`, reads need `runs:read`.
 - Persisted schedules (`hourly`, `daily`, `weekly`, measured relative to activation; not wall-clock cron).
-- Atomic SQLite job claiming with `BEGIN IMMEDIATE`; two worker processes cannot claim the same scheduled dispatch.
+- Atomic job claiming uses `BEGIN IMMEDIATE` locally and row locking on PostgreSQL.
 - Enabled monitors automatically start at their next due time; manual `Run check` queues the next poll and bypasses unchanged-file skipping.
 - A separate worker executable independent of Uvicorn/React; worker heartbeat is displayed in the UI.
 - Registered **local CSV/TSV** sources and **allowlisted AWS S3 CSV/TSV objects** (optional boto3). Files are read only and limited to 50 MB.

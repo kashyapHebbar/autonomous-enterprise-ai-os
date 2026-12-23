@@ -33,6 +33,7 @@ def create_app(
     from aeai_os.api.metrics import build_metrics_router
     from aeai_os.api.monitoring import build_monitoring_router
     from aeai_os.api.operations import build_operations_router
+    from aeai_os.api.payments import build_payments_router
     from aeai_os.api.performance import build_performance_router
     from aeai_os.api.runs import build_runs_router
     from aeai_os.api.scaling import build_scaling_router
@@ -44,6 +45,7 @@ def create_app(
     from aeai_os.data.sources import DataSourceRegistry
     from aeai_os.monitoring.store import MonitorStore
     from aeai_os.observability.tracing import configure_tracing, current_trace_id, start_span
+    from aeai_os.payments.store import local_engine
     from aeai_os.security import default_tool_permission_registry
     from aeai_os.security.redaction import redact_value
     from aeai_os.workflows.queue import build_workflow_queue
@@ -51,7 +53,8 @@ def create_app(
     settings = get_settings()
     if settings.auth_mode not in {"local", "session", "token", "oidc"}:
         raise ValueError("Unsupported authentication mode")
-    if settings.environment.lower() in {"production", "prod", "staging"}:
+    production = settings.environment.lower() in {"production", "prod", "staging"}
+    if production:
         if settings.auth_mode in {"local", "session"}:
             raise ValueError("Production requires token or OIDC authentication")
         if settings.auth_mode == "token" and not settings.auth_token_profiles:
@@ -62,6 +65,11 @@ def create_app(
             raise ValueError("Production requires secure HTTP headers")
     configure_tracing(service_name=settings.service_name)
     run_repository = repository or build_run_repository(settings)
+    payment_engine = getattr(run_repository, "engine", None)
+    if production and (payment_engine is None or payment_engine.dialect.name != "postgresql"):
+        raise ValueError("Production requires a PostgreSQL run repository.")
+    if payment_engine is None:
+        payment_engine = local_engine(artifact_root)
     run_artifact_root = artifact_root or Path(settings.artifact_root)
     workflow_queue = build_workflow_queue(settings, run_repository)
     artifact_store = build_artifact_store(settings, artifact_root=run_artifact_root)
@@ -70,7 +78,9 @@ def create_app(
         installation_store=build_connector_installation_repository(settings),
         credential_resolver=build_default_credential_provider_registry(),
     )
-    data_source_registry = DataSourceRegistry(connector_registry=connector_registry)
+    data_source_registry = DataSourceRegistry(
+        connector_registry=connector_registry, engine=getattr(run_repository, "engine", None)
+    )
     agent_registry = build_default_registry()
     policy_registry = default_tool_permission_registry()
     static_root = Path(__file__).resolve().parents[1] / "web" / "static"
@@ -80,11 +90,10 @@ def create_app(
         version="0.1.0",
         description="Durable multi-agent workflow platform for enterprise analytics.",
     )
-    monitoring_store = MonitorStore(
-        __import__("os").getenv("AEAI_MONITOR_DB_PATH", "artifacts/aeai-monitoring.db")
-    )
+    monitoring_store = MonitorStore(engine=getattr(run_repository, "engine", None))
     app.state.monitoring_store = monitoring_store
     app.state.run_repository = run_repository
+    app.state.payment_engine = payment_engine
     app.state.artifact_root = run_artifact_root
     app.state.workflow_queue = workflow_queue
     app.state.artifact_store = artifact_store
@@ -184,6 +193,8 @@ def create_app(
                 )
 
         response = await call_next(request)
+        if request.url.path.startswith("/payment-review"):
+            response.headers["cache-control"] = "no-store"
         if settings.secure_headers_enabled:
             response.headers["x-content-type-options"] = "nosniff"
             response.headers["x-frame-options"] = "DENY"
@@ -216,6 +227,10 @@ def create_app(
 
     @app.exception_handler(RequestValidationError)
     async def redacted_validation_exception(request, exc):
+        if request.url.path.startswith("/payment-review"):
+            return JSONResponse(
+                status_code=422, content={"detail": "Invalid payment review fields."}
+            )
         if request.url.path.startswith("/auth/"):
             return JSONResponse(
                 status_code=422,
@@ -261,6 +276,7 @@ def create_app(
             "connectors": "/connectors",
             "data_sources": "/data-sources",
             "investigations": "/investigations",
+            "payment_review": "/payment-review",
             "artifact_browser": "/app/artifacts",
             "admin": "/app/admin",
             "run_inspector": "/run-inspector",
@@ -297,6 +313,15 @@ def create_app(
     app.include_router(build_ingestion_router())
     app.include_router(build_auth_router())
     app.include_router(build_investigations_router(run_repository, artifact_store))
+    app.include_router(
+        build_payments_router(
+            payment_engine,
+            run_repository,
+            artifact_store,
+            max_bytes=settings.max_request_body_bytes,
+            independent=production,
+        )
+    )
     app.include_router(build_connectors_router(connector_registry, data_source_registry))
     app.include_router(build_data_sources_router(data_source_registry))
     app.include_router(

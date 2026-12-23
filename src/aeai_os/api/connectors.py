@@ -7,6 +7,7 @@ from fastapi import APIRouter, Body, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
 from aeai_os.api.auth import AdminUser, RunReader
+from aeai_os.api.input_access import private_member
 from aeai_os.connectors import (
     ConnectorHealth,
     ConnectorInstallation,
@@ -271,7 +272,11 @@ def build_connectors_router(
                 workspace_id=actor.workspace_id,
                 connector_id=spec.connector_id,
                 credential_profile_id=spec.credential_profile_id,
-                metadata={**request.metadata, **spec.metadata},
+                metadata=(
+                    spec.metadata
+                    if private_member(actor)
+                    else {**redact_value(request.metadata), **spec.metadata}
+                ),
             )
         except ConnectorInstallationNotFoundError as exc:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc

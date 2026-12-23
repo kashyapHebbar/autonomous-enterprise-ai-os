@@ -5,9 +5,16 @@ from datetime import datetime
 from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
+from aeai_os.storage.job_schema_v1 import metadata as job_metadata
+from aeai_os.storage.payment_schema_v1 import metadata as payment_metadata
+
 
 class Base(DeclarativeBase):
     pass
+
+
+for _table in payment_metadata.sorted_tables + job_metadata.sorted_tables:
+    _table.to_metadata(Base.metadata)
 
 
 class RunModel(Base):

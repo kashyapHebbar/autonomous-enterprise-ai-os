@@ -537,14 +537,42 @@ def analyze_procurement_out_of_core(path: str | Path) -> dict[str, Any]:
         sup_col = quote_ident(resolved["supplier"])
         cat_col = quote_ident(resolved["category"])
         amt_col = quote_ident(resolved["amount"])
-        # Match the in-memory first currency symbol even when it appears late.
-        first_currency = conn.execute(
-            f"SELECT CAST({amt_col} AS VARCHAR) FROM dataset "
-            f"WHERE REGEXP_MATCHES(CAST({amt_col} AS VARCHAR), '[$£€₹¥]') LIMIT 1"
-        ).fetchone()
-        sample_rows = [{resolved["amount"]: first_currency[0]}] if first_currency else []
-        currency = _detect_currency(resolved["amount"], sample_rows)
+        # At most two codes plus the five symbol flags are needed to rule out a mixed total.
+        currency_col = resolved.get("currency")
+        code = (
+            f"UPPER(TRIM(CAST({quote_ident(currency_col)} AS VARCHAR)))" if currency_col else "NULL"
+        )
+        markers = "$£€₹¥"
+        flags = ", ".join(
+            f"BOOL_OR(CONTAINS(CAST({amt_col} AS VARCHAR), '{marker}'))" for marker in markers
+        )
+        records = conn.execute(
+            f"SELECT {code} AS ccy, {flags} FROM dataset GROUP BY 1 LIMIT 2"
+        ).fetchall()
+        sample_rows = [
+            {
+                resolved["amount"]: "".join(
+                    m for m, found in zip(markers, row[1:], strict=True) if found
+                ),
+                **({currency_col: row[0]} if currency_col else {}),
+            }
+            for row in records
+        ]
+        currency = _detect_currency(resolved["amount"], sample_rows, currency_col)
         currency_symbol = _currency_symbol(currency)
+
+        def optional_value(role):
+            if role not in resolved:
+                return "CAST(NULL AS VARCHAR)"
+            return f"NULLIF(TRIM(CAST({quote_ident(resolved[role])} AS VARCHAR)), '')"
+
+        posting_count = (
+            "COUNT(DISTINCT (v.source_name, v.posting_id, "
+            "CASE WHEN v.posting_id IS NULL THEN v.row_number END))"
+            if "posting_id" in resolved
+            else "COUNT(*)"
+        )
+        invoice_key = r"REGEXP_REPLACE(LOWER(v.invoice_id), '[^\p{L}\p{N}]', '', 'g')"
 
         date_expr = (
             f"NULLIF(TRIM(CAST({quote_ident(resolved['date'])} AS VARCHAR)), '')"
@@ -593,6 +621,9 @@ def analyze_procurement_out_of_core(path: str | Path) -> dict[str, Any]:
                 {month_expr} AS month,
                 CASE WHEN {date_miss} THEN NULL ELSE {date_expr} END AS raw_date,
                 {inv_expr} AS invoice_id,
+                {optional_value("posting_id")} AS posting_id,
+                {optional_value("source")} AS source_name,
+                {optional_value("entity")} AS entity_id,
                 {dept_expr} AS department,
                 {appr_expr} AS approver,
                 CASE WHEN {sup_miss} THEN 1 ELSE 0 END AS miss_sup,
@@ -680,23 +711,24 @@ def analyze_procurement_out_of_core(path: str | Path) -> dict[str, Any]:
                     v.approver,
                     s.sup_cnt,
                     s.sup_med,
-                    CASE WHEN v.invoice_id IS NOT NULL
-                        THEN COUNT(*) OVER (PARTITION BY LOWER(v.invoice_id))
+                    CASE WHEN {invoice_key} <> '' AND v.supplier <> '<missing>'
+                        THEN {posting_count} OVER (
+                            PARTITION BY v.entity_id, LOWER(v.supplier), {invoice_key})
                         ELSE 0 END AS inv_cnt,
                     CASE WHEN v.raw_date IS NOT NULL
-                        THEN COUNT(*) OVER (
-                            PARTITION BY LOWER(v.supplier), LOWER(v.category),
+                        THEN {posting_count} OVER (
+                            PARTITION BY v.entity_id, LOWER(v.supplier), LOWER(v.category),
                             LOWER(v.raw_date), ROUND_EVEN(v.amount, 4)
                         )
                         ELSE 0 END AS fp_cnt,
-                    COUNT(*) FILTER (WHERE amount > 0) OVER grp AS grp_cnt,
+                    {posting_count} FILTER (WHERE amount > 0) OVER grp AS grp_cnt,
                     SUM(amount) FILTER (WHERE amount > 0) OVER grp AS grp_sum,
                     MAX(amount) FILTER (WHERE amount > 0) OVER grp AS grp_max,
                     MIN(amount) FILTER (WHERE amount > 0) OVER grp AS grp_min,
                     MEDIAN(amount) FILTER (WHERE amount > 0) OVER grp AS grp_med
                 FROM valid v
                 JOIN sup_stats s USING (supplier)
-                WINDOW grp AS (PARTITION BY v.supplier, v.category, LOWER(v.raw_date))
+                WINDOW grp AS (PARTITION BY v.entity_id, v.supplier, v.category, LOWER(v.raw_date))
             ),
             scored_groups AS (
                 SELECT * EXCLUDE (grp_cnt, grp_sum, grp_max, grp_min, grp_med),

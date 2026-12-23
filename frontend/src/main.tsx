@@ -18,3 +18,4 @@ import './overview.css';
 import './investigations.css';
 import './accounts.css';
 import './sota.css';
+import './payment-review.css';

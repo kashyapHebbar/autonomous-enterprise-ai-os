@@ -3,12 +3,14 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Mapping
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from threading import RLock
 from typing import Any, Literal
 from uuid import uuid4
+
+import sqlalchemy as sa
 
 from aeai_os.connectors import ConnectorRegistry
 from aeai_os.data.cloud import CloudError, parse_ref
@@ -19,6 +21,9 @@ from aeai_os.data.warehouse import (
     warehouse_reference_from_metadata,
 )
 from aeai_os.observability.tracing import start_span
+from aeai_os.security.redaction import redact_uri, redact_value
+from aeai_os.security.workspaces import allowed_file, deployed
+from aeai_os.storage.job_schema_v1 import sources as catalog
 
 DataSourceType = Literal[
     "local_file",
@@ -123,16 +128,75 @@ class DataSourceRegistry:
         *,
         connector_registry: ConnectorRegistry,
         env: Mapping[str, str] | None = None,
+        engine: sa.Engine | None = None,
     ) -> None:
         self._connector_registry = connector_registry
         self._env = env
-        self._sources: dict[str, DataSourceRecord] = {}
+        self._sources: dict[tuple[str, str, str], DataSourceRecord] = {}
+        self._engine = (
+            engine if engine is not None and engine.dialect.name == "postgresql" else None
+        )
         self._lock = RLock()
         # Upgrade 11: opt-in local-file catalog. Never persist warehouse secrets.
         catalog_env = env if env is not None else os.environ
         catalog_setting = catalog_env.get("AEAI_LOCAL_SOURCE_CATALOG_PATH", "").strip()
-        self._local_catalog_path = Path(catalog_setting).expanduser() if catalog_setting else None
+        self._local_catalog_path = (
+            Path(catalog_setting).expanduser() if catalog_setting and self._engine is None else None
+        )
         self._load_local_catalog()
+
+    def _persist(self, record: DataSourceRecord, *, create: bool = False) -> None:
+        key = _source_key(record.id, record.organization_id, record.workspace_id)
+        if self._engine is None:
+            if create and key in self._sources:
+                raise DataSourceAlreadyExistsError(f"Data source already exists: {record.id}")
+            self._sources[key] = record
+            self._save_local_catalog()
+            return
+        if (
+            redact_uri(record.dataset_uri) != record.dataset_uri
+            or redact_value(record.metadata) != record.metadata
+        ):
+            raise ValueError("Register only a credential-free source and a connector reference.")
+        identity = dict(
+            id=record.id, organization_id=record.organization_id, workspace_id=record.workspace_id
+        )
+        document = asdict(record)
+        for field_name in identity:
+            document.pop(field_name)
+        document["created_at"] = record.created_at.isoformat()
+        document["updated_at"] = record.updated_at.isoformat()
+        if record.latest_validation:
+            document["latest_validation"] = redact_value(document["latest_validation"])
+            document["latest_validation"]["checked_at"] = (
+                record.latest_validation.checked_at.isoformat()
+            )
+        try:
+            with self._engine.begin() as db:
+                stmt = (
+                    catalog.insert().values(**identity)
+                    if create
+                    else catalog.update().filter_by(**identity)
+                )
+                db.execute(stmt.values(document=document))
+        except sa.exc.IntegrityError as exc:
+            raise DataSourceAlreadyExistsError(f"Data source already exists: {record.id}") from exc
+
+    @staticmethod
+    def _decode(row) -> DataSourceRecord:
+        fields = dict(row["document"])
+        for key in ("created_at", "updated_at"):
+            fields[key] = datetime.fromisoformat(fields[key])
+        validation = fields.get("latest_validation")
+        if validation:
+            validation["checked_at"] = datetime.fromisoformat(validation["checked_at"])
+            fields["latest_validation"] = DataSourceValidationResult(**validation)
+        return DataSourceRecord(
+            id=row["id"],
+            organization_id=row["organization_id"],
+            workspace_id=row["workspace_id"],
+            **fields,
+        )
 
     def _load_local_catalog(self) -> None:
         path = self._local_catalog_path
@@ -257,13 +321,21 @@ class DataSourceRegistry:
             raise DataSourceValidationError(validation)
         stored = replace(record, latest_validation=validation)
         with self._lock:
-            self._sources[source_key] = stored
-            self._save_local_catalog()
+            self._persist(stored, create=True)
             return stored
 
     def list_sources(
         self, organization_id: str | None = None, workspace_id: str | None = None
     ) -> list[DataSourceRecord]:
+        if self._engine is not None:
+            if not organization_id or not workspace_id:
+                raise ValueError("Shared source catalog requires a workspace.")
+            stmt = sa.select(catalog).filter_by(
+                organization_id=organization_id, workspace_id=workspace_id
+            )
+            with self._engine.connect() as db:
+                records = [self._decode(row) for row in db.execute(stmt).mappings()]
+                return sorted(records, key=lambda source: source.created_at)
         with self._lock:
             sources = self._sources.values()
             if organization_id is not None:
@@ -281,6 +353,15 @@ class DataSourceRegistry:
         workspace_id: str = "default",
     ) -> DataSourceRecord:
         normalized_id = _normalize_id(data_source_id)
+        if self._engine is not None:
+            stmt = sa.select(catalog).filter_by(
+                organization_id=organization_id, workspace_id=workspace_id, id=normalized_id
+            )
+            with self._engine.connect() as db:
+                row = db.execute(stmt).mappings().first()
+                if row is None:
+                    raise DataSourceNotFoundError(f"Data source not found: {data_source_id}")
+                return self._decode(row)
         with self._lock:
             try:
                 return self._sources[_source_key(normalized_id, organization_id, workspace_id)]
@@ -296,12 +377,13 @@ class DataSourceRegistry:
         with self._lock:
             source = self.get(data_source_id, organization_id, workspace_id)
             validation = self.validate_record(source)
-            self._sources[_source_key(source.id, organization_id, workspace_id)] = replace(
-                source,
-                latest_validation=validation,
-                updated_at=_now(),
+            self._persist(
+                replace(
+                    source,
+                    latest_validation=validation,
+                    updated_at=_now(),
+                )
             )
-            self._save_local_catalog()
             return validation
 
     def validate_for_execution(
@@ -316,7 +398,7 @@ class DataSourceRegistry:
             raise DataSourceValidationError(validation)
         with self._lock:
             updated = replace(source, latest_validation=validation, updated_at=_now())
-            self._sources[_source_key(source.id, organization_id, workspace_id)] = updated
+            self._persist(updated)
             return updated
 
     def validate_record(
@@ -333,6 +415,10 @@ class DataSourceRegistry:
             },
         ) as span:
             if source.source_type == "local_file":
+                if deployed() and not allowed_file(
+                    source.dataset_uri, source.organization_id, source.workspace_id
+                ):
+                    return _invalid("Source is outside this workspace.", {})
                 result = _validate_local_file_source(source)
             elif source.source_type == "cloud":
                 try:
@@ -633,8 +719,10 @@ def _normalize_id(value: str) -> str:
     return normalized
 
 
-def _source_key(data_source_id: str, organization_id: str, workspace_id: str) -> str:
-    return f"{organization_id}:{workspace_id}:{data_source_id}"
+def _source_key(
+    data_source_id: str, organization_id: str, workspace_id: str
+) -> tuple[str, str, str]:
+    return organization_id, workspace_id, data_source_id
 
 
 def _normalize_required(value: str, label: str) -> str:

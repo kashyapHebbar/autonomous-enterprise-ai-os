@@ -5,6 +5,7 @@ import Workflows from './pages/Workflows';
 import WorkflowDetail from './pages/WorkflowDetail';
 import Intelligence from './pages/Intelligence';
 import Investigations from './pages/Investigations';
+import PaymentReview from './pages/PaymentReview';
 import DataSources from './pages/DataSources';
 import Artifacts from './pages/Artifacts';
 import Governance from './pages/Governance';
@@ -21,6 +22,7 @@ import ScalableData from './pages/ScalableData';
 export default function App(){return <Routes><Route element={<Layout/>}>
   <Route index element={<Home/>}/><Route path="workflows" element={<Workflows/>}/>
   <Route path="workflows/:runId" element={<WorkflowDetail/>}/>
+  <Route path="payment-review" element={<PaymentReview/>}/>
   <Route path="intelligence" element={<Intelligence/>}/><Route path="analyst" element={<AIAnalyst/>}/><Route path="investigations" element={<Investigations/>}/>
   <Route path="data" element={<DataSources/>}/><Route path="data/explore" element={<DataExplorer/>}/>
   <Route path="artifacts" element={<Artifacts/>}/><Route path="visualizations" element={<Visualizations/>}/><Route path="compare" element={<CompareRuns/>}/>

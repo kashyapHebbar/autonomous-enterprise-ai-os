@@ -9,6 +9,7 @@ from aeai_os.analytics.anomalies import detect_procurement_anomalies
 from aeai_os.analytics.forecasting import forecast_monthly_spend
 from aeai_os.analytics.supplier_risk import build_supplier_risk_profiles
 from aeai_os.data import DatasetQueryAdapter
+from aeai_os.data.currencies import PLACES, SingleCurrency
 from aeai_os.data.money import normalized_amount
 from aeai_os.data.profiling import is_missing_value
 
@@ -41,6 +42,10 @@ COLUMN_ALIASES = {
         "posting_date",
         "date",
     ),
+    "currency": ("currency", "currency_code", "invoice_currency", "payment_currency"),
+    "posting_id": ("posting_id", "payment_id", "transaction_id", "record_id"),
+    "source": ("source", "source_system", "system"),
+    "entity": ("entity", "entity_id", "company_code"),
     "invoice_id": ("invoice_id", "invoice_number", "invoice_no", "bill_number"),
     "department": ("department", "business_unit", "cost_center", "team"),
     "approver": ("approver", "approved_by", "buyer", "requester"),
@@ -81,7 +86,7 @@ def analyze_procurement_dataset(adapter: DatasetQueryAdapter) -> ProcurementAnal
             "Dataset is missing required procurement columns: " + ", ".join(missing_required)
         )
 
-    currency = _detect_currency(resolved.get("amount"), rows)
+    currency = _detect_currency(resolved["amount"], rows, resolved.get("currency"))
     currency_symbol = _currency_symbol(currency)
 
     supplier_totals: dict[str, float] = {}
@@ -129,6 +134,9 @@ def analyze_procurement_dataset(adapter: DatasetQueryAdapter) -> ProcurementAnal
                 "month": month,
                 "date": raw_date,
                 "invoice_id": _value(row, resolved.get("invoice_id")),
+                "posting_id": _value(row, resolved.get("posting_id")),
+                "entity": _value(row, resolved.get("entity")),
+                "source": _value(row, resolved.get("source")),
                 "department": _value(row, resolved.get("department")),
                 "approver": _value(row, resolved.get("approver")),
             }
@@ -220,6 +228,11 @@ def _resolve_columns(columns: list[str]) -> dict[str, str]:
             if alias in normalized:
                 resolved[role] = normalized[alias]
                 break
+    if "amount" not in resolved:
+        for name, original in normalized.items():
+            if name.startswith("amount_") and name[7:].upper() in PLACES:
+                resolved["amount"] = original
+                break
     return resolved
 
 
@@ -239,31 +252,19 @@ def _parse_amount(value: str | None) -> float | None:
     return float(text) if text is not None else None
 
 
-def _detect_currency(amount_column: str | None, rows: list[dict[str, str]]) -> str:
-    normalized_column = _normalize_column_name(amount_column or "")
-    column_currencies = {
-        "gbp": "GBP",
-        "eur": "EUR",
-        "inr": "INR",
-        "jpy": "JPY",
-        "usd": "USD",
-    }
-    for marker, currency in column_currencies.items():
-        if marker in normalized_column.split("_"):
-            return currency
-
-    symbol_currencies = {"£": "GBP", "€": "EUR", "₹": "INR", "¥": "JPY", "$": "USD"}
-    if amount_column:
-        for row in rows:
-            value = row.get(amount_column, "")
-            for symbol, currency in symbol_currencies.items():
-                if symbol in value:
-                    return currency
-    return "USD"
+def _detect_currency(
+    amount_column: str, rows: list[dict[str, str]], currency_column: str | None = None
+) -> str:
+    check = SingleCurrency(amount_column, currency_column is not None, AnalyticsError)
+    for row in rows:
+        check.add(row.get(amount_column), row.get(currency_column) if currency_column else None)
+    return check.currency
 
 
 def _currency_symbol(currency: str) -> str:
-    return {"GBP": "£", "EUR": "€", "INR": "₹", "JPY": "¥", "USD": "$"}.get(currency, "$")
+    return {"GBP": "£", "EUR": "€", "INR": "₹", "JPY": "¥", "USD": "$"}.get(
+        currency, currency + " "
+    )
 
 
 def _parse_month(value: str | None) -> str | None:

@@ -14,6 +14,7 @@ import {
   Moon,
   Plus,
   RadioTower,
+  ReceiptText,
   ServerCog,
   Search,
   Settings2,
@@ -27,6 +28,7 @@ import { updateUiPrefs, useUiPrefs } from '../lib/uiPreferences';
 import type { Run } from '../types';
 
 const destinations = [
+  { name: 'Payment Review', aliases: 'invoice AP payment duplicate credit recovery savings', hint: 'Match invoices and verify outcomes', path: '/payment-review', icon: ReceiptText },
   { name: 'Overview', aliases: 'home dashboard summary', hint: 'Home and recent activity', path: '/', icon: Home },
   { name: 'Investigations', aliases: 'workflows runs analyses history', hint: 'Workflow history and new analyses', path: '/workflows', icon: Activity },
   { name: 'Data & Connectors', aliases: 'data sources connectors warehouse cloud s3 snowflake', hint: 'Registered datasets and live connectors', path: '/data', icon: Database },

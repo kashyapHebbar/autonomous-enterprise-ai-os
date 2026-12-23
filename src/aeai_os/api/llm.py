@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from aeai_os.api.auth import AdminUser, RunReader
 from aeai_os.llm.gateway import LLMError
 from aeai_os.llm.providers import RUNTIME_LLM_STORE, list_llm_providers_status
+from aeai_os.security.workspaces import deployed
 from aeai_os.settings import get_settings
 
 
@@ -34,6 +35,8 @@ def build_llm_router() -> APIRouter:
         actor: AdminUser,
     ) -> dict[str, Any]:
         del actor
+        if deployed():
+            raise HTTPException(403, "Shared model routing is managed by the deployment operator.")
         try:
             RUNTIME_LLM_STORE.update(
                 provider=request.provider,

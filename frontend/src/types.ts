@@ -135,7 +135,7 @@ export interface Investigation {
   updated_at: string;
   history?: InvestigationHistoryItem[];
 }
-export interface InvestigationSummary { total: number; new: number; investigating: number; confirmed: number; dismissed: number; resolved: number; critical: number; high: number; risk_exposure: number; risk_exposure_by_currency: Record<string, number> }
+export interface InvestigationSummary { total: number; new: number; investigating: number; confirmed: number; dismissed: number; resolved: number; critical: number; high: number; risk_exposure: number | null; risk_exposure_by_currency: Record<string, number> }
 export interface AgentRegistration { agent_type: string; description: string; risk_profile: string; capabilities: string[]; status: string }
 export interface PolicyRegistry { permissions: Array<Record<string, unknown>>; rules: Array<Record<string, unknown>>; summary: Record<string, number> }
 export interface UserSession { user_id: string; name: string | null; roles: string[]; organization_id: string; workspace_ids: string[]; active_workspace_id: string; permissions: string[] }

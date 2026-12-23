@@ -26,7 +26,7 @@ const STATUS_OPTIONS = ['all', 'new', 'investigating', 'confirmed', 'dismissed',
 const DISPOSITION_STATUSES = ['new', 'investigating', 'confirmed', 'dismissed', 'resolved'] as const;
 const SEVERITY_OPTIONS = ['all', 'critical', 'high', 'medium', 'low'] as const;
 
-function formatExposure(byCurrency?: Record<string, number>, fallback?: number): string {
+function formatExposure(byCurrency?: Record<string, number>, fallback?: number | null): string {
   const entries = Object.entries(byCurrency ?? {}).filter(([, amt]) => typeof amt === 'number' && amt > 0);
   if (!entries.length) return typeof fallback === 'number' ? formatNumber(fallback, 2) : '—';
   return entries
@@ -187,6 +187,9 @@ export default function Investigations() {
           </p>
         </div>
         <div className="sota-head-actions">
+          <Link to="/payment-review" className="btn btn-secondary">
+            Review payments <ArrowUpRight size={15} />
+          </Link>
           <Link to="/workflows" className="btn btn-secondary">
             Source investigations <ArrowUpRight size={15} />
           </Link>
@@ -220,11 +223,11 @@ export default function Investigations() {
             <DollarSign size={19} />
           </span>
           <div className="sota-kpi-body">
-            <span className="sota-kpi-label">Flagged financial exposure</span>
+            <span className="sota-kpi-label">Flagged transaction value</span>
             <strong className="sota-kpi-value">
               {summary ? formatExposure(summary.risk_exposure_by_currency, summary.risk_exposure) : '—'}
             </strong>
-            <span className="sota-kpi-meta">Excludes dismissed transactions</span>
+            <span className="sota-kpi-meta">Per investigation · Repeated uploads may overlap</span>
           </div>
         </article>
         <article className="sota-kpi">

@@ -201,12 +201,8 @@ def test_worker_reuses_unchanged_data_without_spending_or_extra_runs(tmp_path, m
     forced = s.claim()[0]
     assert forced["force_once"]
     s.finish(forced, status="skipped")
-    # Manually simulate a normal due poll for unchanged fingerprint.
-    with s._connect() as db:
-        db.execute(
-            "UPDATE monitors SET next_due_at=? WHERE id=?", ("2000-01-01T00:00:00+00:00", mon["id"])
-        )
-    ordinary = s.claim()[0]
+    # Advance to the next normal due poll without depending on the storage backend.
+    ordinary = s.claim(now=s.get(mon["id"], "local-org", "default")["next_due_at"])[0]
     skipped = execute_claim(
         ordinary,
         store=s,

@@ -1,13 +1,16 @@
 from __future__ import annotations
 
+import json
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from importlib.util import find_spec
 from typing import Any, Literal, Protocol
+from urllib.parse import urlsplit
 from uuid import uuid4
 
+from aeai_os.security.redaction import redact_text, redact_value
 from aeai_os.settings import AppSettings, get_env_secret
 
 ConnectorStatus = Literal["ok", "not_configured", "error"]
@@ -158,6 +161,7 @@ class ConnectorRegistry:
         env: Mapping[str, str] | None = None,
         installation_store: ConnectorInstallationStore | None = None,
         credential_resolver: CredentialResolver | None = None,
+        shared_deployment: bool = False,
     ) -> None:
         self._connectors = {connector.id: connector for connector in connectors}
         self._credential_profiles = {profile.id: profile for profile in credential_profiles}
@@ -168,6 +172,41 @@ class ConnectorRegistry:
         self._installation_store = installation_store
         self._credential_resolver = credential_resolver
         self._env = os.environ if env is None else env
+        self._shared = shared_deployment
+
+    def _authorize(self, installation: ConnectorInstallation) -> None:
+        reference = installation.credential_reference
+        if reference:
+            try:
+                uri = urlsplit(reference)
+                valid = (
+                    uri.scheme in {"env", "aws-secrets", "azure-key-vault", "vault"}
+                    and (uri.netloc or uri.path.strip("/"))
+                    and not (uri.username or uri.password or uri.query or uri.fragment)
+                )
+            except ValueError:
+                valid = False
+            if not valid or redact_text(reference) != reference:
+                raise ConnectorInstallationError("Provide a valid credential provider reference.")
+        if redact_value(installation.configuration) != installation.configuration:
+            raise ConnectorInstallationError("Remove secrets from the connector configuration.")
+        if not self._shared:
+            return
+        # Bind credentials and destination together. Recheck at use time so revocation
+        # is effective for installations already in the catalog.
+        try:
+            grants = json.loads(get_env_secret("AEAI_CONNECTOR_GRANTS", env=self._env) or "[]")
+        except ValueError:
+            grants = []
+        expected = {
+            "organization_id": installation.organization_id,
+            "workspace_id": installation.workspace_id,
+            "connector_id": installation.connector_id,
+            "credential_reference": reference,
+            "configuration": installation.configuration,
+        }
+        if not isinstance(grants, list) or expected not in grants:
+            raise ConnectorInstallationError("This connection is not enabled for this workspace.")
 
     def list_connectors(self) -> list[ConnectorDefinition]:
         return sorted(self._connectors.values(), key=lambda connector: connector.id)
@@ -224,6 +263,7 @@ class ConnectorRegistry:
             created_at=now,
             updated_at=now,
         )
+        self._authorize(installation)
         return self._installation_store.save(installation)
 
     def list_installations(self, organization_id: str) -> list[ConnectorInstallation]:
@@ -251,8 +291,9 @@ class ConnectorRegistry:
     def resolve_installation_environment(
         self, installation: ConnectorInstallation
     ) -> dict[str, str]:
+        self._authorize(installation)
         connector = self.get_connector(installation.connector_id)
-        effective_env = dict(self._env)
+        effective_env = {} if self._shared else dict(self._env)
         for config_field in connector.configuration_fields:
             if config_field.env_key and config_field.key in installation.configuration:
                 effective_env[config_field.env_key] = installation.configuration[config_field.key]
@@ -901,6 +942,7 @@ def build_default_connector_registry(
         env=values,
         installation_store=installation_store,
         credential_resolver=credential_resolver,
+        shared_deployment=settings.environment.strip().lower() in {"prod", "production", "staging"},
     )
 
 

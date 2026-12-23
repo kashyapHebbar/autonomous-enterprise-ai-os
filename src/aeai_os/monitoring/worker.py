@@ -43,8 +43,8 @@ def main() -> None:
     settings = get_settings()
     if settings.run_repository_backend != "sqlalchemy":
         raise SystemExit("Monitoring requires AEAI_RUN_REPOSITORY_BACKEND=sqlalchemy")
-    store = MonitorStore(os.getenv("AEAI_MONITOR_DB_PATH", "artifacts/aeai-monitoring.db"))
     repository = build_run_repository(settings)
+    store = MonitorStore(engine=repository.engine)
     artifact_root = Path(settings.artifact_root)
     artifact_store = build_artifact_store(settings, artifact_root=artifact_root)
     connectors = build_default_connector_registry(
@@ -57,7 +57,7 @@ def main() -> None:
         store.heartbeat(worker_id)
         # Re-read the restart-safe source catalog on each poll so newly registered
         # datasets are picked up without restarting this worker.
-        registry = DataSourceRegistry(connector_registry=connectors)
+        registry = DataSourceRegistry(connector_registry=connectors, engine=repository.engine)
         results = process_due(
             store=store,
             registry=registry,

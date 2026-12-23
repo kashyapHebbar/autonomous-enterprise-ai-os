@@ -80,7 +80,7 @@ def build_monitoring_router(store: MonitorStore, sources: DataSourceRegistry) ->
     def create(body: CreateMonitorRequest, actor: RunWriter):
         if body.source_id.startswith("s3://"):
             if private_member(actor):
-                raise HTTPException(403, "Direct S3 schedules require owner access.")
+                raise HTTPException(403, "Register this cloud location in your workspace first.")
             from aeai_os.monitoring.engine import allowed_s3_reference
 
             try:

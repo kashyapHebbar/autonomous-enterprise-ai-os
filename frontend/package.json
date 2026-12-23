@@ -9,7 +9,8 @@
     "preview": "vite preview --host 127.0.0.1",
     "typecheck": "tsc --noEmit",
     "test:ui": "node tests/workspace.mjs",
-    "test:investigations": "node tests/investigations.mjs"
+    "test:investigations": "node tests/investigations.mjs",
+    "test:payments": "node tests/payments.mjs"
   },
   "dependencies": {
     "@radix-ui/react-dialog": "^1.3.4",
